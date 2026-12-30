@@ -189,6 +189,7 @@ public sealed partial class FileQuarantineEngine
     private static FileIdentity HashOrdinaryFile(string path)
     {
         EnsureSingleHardLink(path);
+        AlternateStreamInspector.EnsureNoAlternateStreams(path);
         var info = new FileInfo(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var beforeLength = stream.Length;

@@ -6,6 +6,8 @@
 using BCU_agent.Host;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 
 namespace BCU_agent.Tests;
 
@@ -135,6 +137,62 @@ public sealed class HostRegistryTests
         Assert.ThrowsExactly<HostSecurityException>(() =>
             engine.Capture(RegistryTargetKind.Value, area.ValueLocator("bad") + "\n"));
     }
+
+    [TestMethod]
+    public void RawRegNoneAndBigEndianDword_RoundTripTypeAndBytesThroughQuarantineAndRestore()
+    {
+        using var area = new RegistryTestArea();
+        using (var key = area.CreateKey())
+        {
+            Assert.AreEqual(0, RegSetValueExW(key.Handle, "none-value", 0, 0 /* REG_NONE */, new byte[] { 0xAA, 0xBB, 0x00 }, 3));
+            Assert.AreEqual(0, RegSetValueExW(key.Handle, "big-endian-dword", 0, 5 /* REG_DWORD_BIG_ENDIAN */, new byte[] { 0x12, 0x34, 0x56, 0x78 }, 4));
+        }
+        var engine = area.Engine;
+        var names = new[] { "none-value", "big-endian-dword" };
+
+        foreach (var name in names)
+        {
+            var original = engine.Capture(RegistryTargetKind.Value, area.ValueLocator(name));
+            var attempt = Guid.NewGuid();
+            var deleted = engine.Quarantine(original, attempt);
+            Assert.AreEqual(QuarantineOutcome.Quarantined, deleted.Outcome, name + ": " + deleted.Message);
+            using (var key = area.OpenKey())
+                Assert.IsFalse(key.GetValueNames().Contains(name), "Value should be deleted: " + name);
+
+            var restored = engine.Restore(attempt);
+            Assert.AreEqual(QuarantineOutcome.Restored, restored.Outcome, name + ": " + restored.Message);
+            var after = engine.Capture(RegistryTargetKind.Value, area.ValueLocator(name));
+            Assert.AreEqual(original.ValueSnapshot!.ValueType, after.ValueSnapshot!.ValueType, name);
+            Assert.AreEqual(original.ValueSnapshot.DataBase64, after.ValueSnapshot.DataBase64, name);
+            Assert.AreEqual(original.Digest, after.Digest, name);
+        }
+    }
+
+    [TestMethod]
+    public void UnsupportedResourceListOrUnknownRegistryType_IsRejectedAndValueIsNotDeleted()
+    {
+        using var area = new RegistryTestArea();
+        using (var key = area.CreateKey())
+        {
+            Assert.AreEqual(0, RegSetValueExW(key.Handle, "resource-list", 0, 8 /* REG_RESOURCE_LIST */, new byte[] { 1, 2, 3, 4 }, 4));
+            Assert.AreEqual(0, RegSetValueExW(key.Handle, "unknown-type", 0, 0x1234, new byte[] { 5, 6, 7 }, 3));
+        }
+        var engine = area.Engine;
+
+        var resource = Assert.ThrowsExactly<HostSecurityException>(() =>
+            engine.Capture(RegistryTargetKind.Value, area.ValueLocator("resource-list")));
+        Assert.AreEqual("UNSUPPORTED_REGISTRY_TYPE", resource.Code);
+        var unknown = Assert.ThrowsExactly<HostSecurityException>(() =>
+            engine.Capture(RegistryTargetKind.Value, area.ValueLocator("unknown-type")));
+        Assert.AreEqual("UNSUPPORTED_REGISTRY_TYPE", unknown.Code);
+
+        using var check = area.OpenKey();
+        CollectionAssert.Contains(check.GetValueNames(), "resource-list");
+        CollectionAssert.Contains(check.GetValueNames(), "unknown-type");
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
+    private static extern int RegSetValueExW(SafeRegistryHandle hKey, string? valueName, uint reserved, uint type, byte[] data, uint dataLength);
 }
 
 /// <summary>Only touches one generated key under HKCU\Software\BCU-agent-tests, always removed in Dispose.</summary>

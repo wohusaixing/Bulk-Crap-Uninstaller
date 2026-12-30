@@ -67,7 +67,7 @@
 
 ## P3 同会话清理增强
 
-> 进度（2026-12-31）：硬保护语义已落地：`CleanupReviewState.Blocked` + 证据硬保护标记；上游静态 `ConfidenceRecords` 身份的 DirectoryStillUsed/ExecutablesArePresent/ProgramNameIsStillUsed/PublisherIsStillUsed/UsedBySimilarNamedApp/IsStoreApp 被识别为硬保护，默认不勾、UI 不可选、宿主预检伪造也整次拒绝。弱不确定证据仍 ReviewRequired 可显式选择。全套104项通过；仍未真实 UI/UAC/清理验收，目录竞态/ADS/注册表ACL等限制仍在。
+> 进度（2026-12-31）：硬保护语义已落地（Blocked/CanUserSelect/宿主预检）。清理健壮性新增 Windows FindFirstStreamW 检测隐藏备用数据流：普通文件捕获、目录树每个文件及目录本身都拒绝非默认 `::$DATA` 流，枚举失败不猜；随机 HKCU 测试键验证 REG_NONE 与 REG_DWORD_BIG_ENDIAN 原始类型/字节往返，REG_RESOURCE_LIST/未知类型仍拒绝且不删。全套109项通过；仍未真实 UI/UAC/清理验收，目录竞态/EFS/ACL/元数据及注册表 LINK/RESOURCE_LIST 未支持，ACL 不备份恢复。
 
 - [ ] 细化候选保护状态：警告但可显式选择（低置信度） vs 结构/共享保护必须禁止；不再一个 bool 混用。共享/仍用/占用等保护不能靠用户勾选绕过。
 - [ ] 清理审阅窗可测试视图模型；默认勾选/不勾/Unsupported 禁用/警告后调整；真人或 CUA 验收待可交互时做。

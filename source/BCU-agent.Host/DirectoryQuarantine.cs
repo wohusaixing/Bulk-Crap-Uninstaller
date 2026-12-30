@@ -164,6 +164,7 @@ public sealed partial class FileQuarantineEngine
 
     private static DirectoryIdentity HashOrdinaryDirectory(string root)
     {
+        AlternateStreamInspector.EnsureNoAlternateStreams(root);
         var entries = new List<DirectoryEntryIdentity>();
         var stack = new Stack<string>();
         stack.Push(root);
@@ -182,6 +183,7 @@ public sealed partial class FileQuarantineEngine
                     throw new HostSecurityException("UNTRUSTED_PATH", "Directory child escaped the captured root.");
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
+                    AlternateStreamInspector.EnsureNoAlternateStreams(child);
                     entries.Add(new DirectoryEntryIdentity(relative, true, 0, Directory.GetLastWriteTimeUtc(child).Ticks, null));
                     stack.Push(child);
                 }

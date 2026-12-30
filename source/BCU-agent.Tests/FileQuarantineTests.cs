@@ -122,6 +122,67 @@ public sealed class FileQuarantineTests
         CollectionAssert.AreEqual(new byte[] { 8, 8, 8, 8 }, File.ReadAllBytes(moved.Record.QuarantinedPath));
     }
 
+    [TestMethod]
+    public void FileWithHiddenAlternateDataStream_IsRejectedAndNotMoved()
+    {
+        using var area = new TempArea();
+        var engine = area.Engine();
+        var path = area.WriteUserFile("with-hidden-ads.dat", new byte[] { 1, 2, 3 });
+        File.WriteAllText(path + ":hidden", "must not be silently lost");
+        Assert.IsTrue(File.Exists(path + ":hidden"), "Fixture did not create an NTFS alternate stream.");
+
+        var ex = Assert.ThrowsExactly<HostSecurityException>(() => engine.Capture(path));
+
+        Assert.AreEqual("UNSUPPORTED_STREAM", ex.Code);
+        Assert.IsTrue(File.Exists(path));
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
+        Assert.AreEqual("must not be silently lost", File.ReadAllText(path + ":hidden"));
+    }
+
+    [TestMethod]
+    public void DirectoryTreeContainingAlternateDataStream_IsRejectedAndNotMoved()
+    {
+        using var area = new TempArea();
+        var engine = area.Engine();
+        var directory = Path.Combine(area.Allowed, "tree-with-ads");
+        var nested = Path.Combine(directory, "nested");
+        Directory.CreateDirectory(nested);
+        var ordinary = Path.Combine(directory, "plain.dat");
+        File.WriteAllText(ordinary, "plain");
+        var withAds = Path.Combine(nested, "hidden-ads.dat");
+        File.WriteAllText(withAds, "main");
+        File.WriteAllText(withAds + ":hidden", "secret stream");
+        Assert.IsTrue(File.Exists(withAds + ":hidden"), "Fixture did not create an NTFS alternate stream.");
+
+        var ex = Assert.ThrowsExactly<HostSecurityException>(() => engine.CaptureDirectory(directory));
+
+        Assert.AreEqual("UNSUPPORTED_STREAM", ex.Code);
+        Assert.IsTrue(Directory.Exists(directory));
+        Assert.IsTrue(File.Exists(ordinary));
+        Assert.AreEqual("main", File.ReadAllText(withAds));
+        Assert.AreEqual("secret stream", File.ReadAllText(withAds + ":hidden"));
+    }
+
+    [TestMethod]
+    public void DirectoryWithoutAlternateStreams_StillCapturesAndRestores()
+    {
+        using var area = new TempArea();
+        var engine = area.Engine();
+        var directory = Path.Combine(area.Allowed, "clean-tree");
+        Directory.CreateDirectory(Path.Combine(directory, "sub"));
+        File.WriteAllText(Path.Combine(directory, "one.txt"), "one");
+        File.WriteAllText(Path.Combine(directory, "sub", "two.txt"), "two");
+        var identity = engine.CaptureDirectory(directory);
+        var move = engine.QuarantineDirectory(identity, Guid.NewGuid());
+
+        Assert.AreEqual(QuarantineOutcome.Quarantined, move.Outcome, move.Message);
+        Assert.IsFalse(Directory.Exists(directory));
+        var restored = engine.RestoreDirectory(move.Record!.AttemptId);
+        Assert.AreEqual(QuarantineOutcome.Restored, restored.Outcome, restored.Message);
+        Assert.AreEqual("one", File.ReadAllText(Path.Combine(directory, "one.txt")));
+        Assert.AreEqual("two", File.ReadAllText(Path.Combine(directory, "sub", "two.txt")));
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr securityAttributes);
