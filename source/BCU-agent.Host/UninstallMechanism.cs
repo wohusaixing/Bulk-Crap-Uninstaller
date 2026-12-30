@@ -13,7 +13,8 @@ public enum UninstallMechanismKind
     WindowsInstaller,
     DirectExecutable,
     SdbInst,
-    WindowsFeature
+    WindowsFeature,
+    StoreApp
 }
 
 /// <summary>
@@ -58,6 +59,15 @@ public static class UninstallMechanismSelector
 
     private static readonly Regex FeatureNameRegex = new(
         @"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    public const string StoreAppApiMarker = "Windows.Management.Deployment.PackageManager.RemovePackageAsync";
+
+    // UWP/MSIX PackageFullName with an empty resource-id segment:
+    // <Name>_<Major.Minor.Build.Revision>_<Arch>__<13-char PublisherId>.
+    // The uninstall string is never parsed or executed for StoreApp entries.
+    private static readonly Regex StoreAppFullNameRegex = new(
+        @"^(?<name>[A-Za-z0-9][A-Za-z0-9.\-]{0,63})_(?<version>[0-9]+(?:\.[0-9]+){3})_(?<arch>neutral|x86|x64|arm|arm64)__(?<publisher>[a-z0-9]{13})$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// Conservative allow-list of well-known optional Windows client features. The upstream
@@ -141,6 +151,22 @@ public static class UninstallMechanismSelector
             return true;
         }
 
+        if (entry.UninstallerKind == UninstallerType.StoreApp)
+        {
+            if (!TryValidateStoreAppEntry(entry, out var fullName, out reason, windowsDirectoryOverrideForTests))
+                return false;
+            mechanism = new UninstallMechanism(
+                UninstallMechanismKind.StoreApp,
+                StoreAppApiMarker,
+                Array.Empty<string>(),
+                null,
+                "windows-api-in-process",
+                "Windows PackageManager.RemovePackageAsync",
+                fullName,
+                false);
+            return true;
+        }
+
         if (entry.UninstallerKind == UninstallerType.SdbInst)
         {
             if (!TryParseSdbInstaller(entry.UninstallString, out var sdbPath, out reason))
@@ -194,6 +220,77 @@ public static class UninstallMechanismSelector
 
         reason = $"uninstaller kind {entry.UninstallerKind} is not enabled in the trusted host";
         return false;
+    }
+
+    /// <summary>Strictly validates the upstream StoreApp Comment field as a package full name.</summary>
+    public static bool TryParseStoreAppFullName(string? fullName, out string? normalized, out string reason)
+    {
+        normalized = null;
+        reason = string.Empty;
+        if (string.IsNullOrEmpty(fullName) || fullName.Length > 200)
+        {
+            reason = "StoreApp package full name is missing or too long";
+            return false;
+        }
+        var match = StoreAppFullNameRegex.Match(fullName);
+        if (!match.Success)
+        {
+            reason = "StoreApp package full name must match <Name>_<a.b.c.d>_<arch>__<13-char publisher id> with safe characters";
+            return false;
+        }
+        normalized = fullName;
+        return true;
+    }
+
+    /// <summary>
+    /// StoreApp entries are identified only from the upstream Comment package full name. The
+    /// upstream helper/powershell uninstall strings are ignored. Core/protected packages and
+    /// packages installed below the Windows directory are refused here even if upstream flags
+    /// are absent.
+    /// </summary>
+    public static bool TryValidateStoreAppEntry(ApplicationUninstallerEntry entry, out string? fullName, out string reason, string? windowsDirectoryOverrideForTests = null)
+    {
+        fullName = null;
+        if (entry.UninstallerKind != UninstallerType.StoreApp)
+        {
+            reason = "entry is not a StoreApp record";
+            return false;
+        }
+        if (entry.IsProtected || entry.SystemComponent || entry.IsUpdate)
+        {
+            reason = "protected, system or update StoreApp packages are not removable by this host";
+            return false;
+        }
+        if (!TryParseStoreAppFullName(entry.Comment, out var normalized, out reason))
+            return false;
+        // Upstream writes the package Name (before the first underscore) into RatingId.
+        var expectedName = normalized![..normalized.IndexOf('_')];
+        if (!string.IsNullOrEmpty(entry.RatingId) && !string.Equals(entry.RatingId, expectedName, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "StoreApp rating id does not match the package full name identity";
+            return false;
+        }
+        var windowsRoot = Path.GetFullPath(windowsDirectoryOverrideForTests ?? Environment.GetFolderPath(Environment.SpecialFolder.Windows)).TrimEnd('\\');
+        if (string.IsNullOrWhiteSpace(entry.InstallLocation))
+        {
+            reason = "StoreApp install location is missing; a protected package cannot be identified safely";
+            return false;
+        }
+        string installLocation;
+        try { installLocation = Path.GetFullPath(entry.InstallLocation).TrimEnd('\\'); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            reason = "StoreApp install location is not a valid path";
+            return false;
+        }
+        if (string.Equals(installLocation, windowsRoot, StringComparison.OrdinalIgnoreCase)
+            || installLocation.StartsWith(windowsRoot + "\\", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "StoreApp installed under the Windows directory is treated as a protected system package";
+            return false;
+        }
+        fullName = normalized;
+        return true;
     }
 
     /// <summary>

@@ -4,7 +4,10 @@
 */
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using BCU_agent;
+using Windows.Foundation;
+using Windows.Management.Deployment;
 
 namespace BCU_agent.Host;
 
@@ -26,6 +29,8 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
 
     public async Task<ChildProcessResult> LaunchAsync(UninstallMechanism mechanism, CancellationToken cancellationToken)
     {
+        if (mechanism.Kind == UninstallMechanismKind.StoreApp)
+            return await RemoveStoreAppAsync(mechanism, cancellationToken).ConfigureAwait(false);
         string executable;
         if (mechanism.Kind == UninstallMechanismKind.WindowsInstaller)
         {
@@ -98,6 +103,77 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
                 : $"The process was still running after {_timeout}; it was not killed.");
         }
         return new ChildProcessResult(process.ExitCode, false, "Observed process exit code " + process.ExitCode + ".");
+    }
+
+    /// <summary>
+    /// Removes exactly one MSIX/UWP package for the current user through the in-process Windows
+    /// deployment API. No PowerShell, StoreAppHelper executable, shell or package-managed command
+    /// string is launched. The caller still verifies the result with fresh BCU discovery.
+    /// </summary>
+    private async Task<ChildProcessResult> RemoveStoreAppAsync(UninstallMechanism mechanism, CancellationToken cancellationToken)
+    {
+        if (mechanism.Arguments.Count != 0 || mechanism.ProductCode != null
+            || !string.Equals(mechanism.ExecutablePath, UninstallMechanismSelector.StoreAppApiMarker, StringComparison.Ordinal)
+            || !string.Equals(mechanism.SignatureStatus, "windows-api-in-process", StringComparison.Ordinal))
+            throw new HostSecurityException("INVALID_STOREAPP_MECHANISM", "The StoreApp mechanism is not the fixed host-constructed PackageManager call.");
+        if (!UninstallMechanismSelector.TryParseStoreAppFullName(mechanism.TargetIdentifier, out var fullName, out var invalid)
+            || !string.Equals(fullName, mechanism.TargetIdentifier, StringComparison.Ordinal))
+            throw new HostSecurityException("INVALID_STOREAPP_PACKAGE", "The StoreApp package full name is invalid: " + invalid);
+
+        PackageManager manager;
+        IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress> operation;
+        try
+        {
+            manager = new PackageManager();
+            operation = manager.RemovePackageAsync(fullName);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return new ChildProcessResult(null, false, "Windows PackageManager could not start removal: " + ex.GetType().Name);
+        }
+
+        var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        operation.Completed += (_, _) => completed.TrySetResult(true);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_timeout);
+        try
+        {
+            var delay = Task.Delay(Timeout.InfiniteTimeSpan, timeoutCts.Token);
+            var winner = await Task.WhenAny(completed.Task, delay).ConfigureAwait(false);
+            if (winner != completed.Task)
+            {
+                var reason = cancellationToken.IsCancellationRequested
+                    ? "Cancellation was requested while Windows PackageManager was removing the package; the operation may still complete."
+                    : $"Windows PackageManager was still removing the package after {_timeout}; the operation may still complete.";
+                return new ChildProcessResult(null, true, reason);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return new ChildProcessResult(null, true, "Timed out waiting for Windows PackageManager removal; the operation may still complete.");
+        }
+
+        try
+        {
+            switch (operation.Status)
+            {
+                case AsyncStatus.Completed:
+                    return new ChildProcessResult(0, false, "Windows PackageManager RemovePackageAsync reported Completed for the exact package. Fresh inventory verification follows.");
+                case AsyncStatus.Error:
+                    var result = operation.GetResults();
+                    var text = string.IsNullOrWhiteSpace(result?.ErrorText) ? "" : " " + result.ErrorText;
+                    var hresult = unchecked((int)operation.ErrorCode.HResult);
+                    return new ChildProcessResult(hresult, false, "Windows PackageManager removal reported Error (" + hresult + ")." + text);
+                case AsyncStatus.Canceled:
+                    return new ChildProcessResult(null, true, "Windows PackageManager reported Canceled; removal is not verified.");
+                default:
+                    return new ChildProcessResult(null, true, "Windows PackageManager returned an unknown asynchronous status; removal is not verified.");
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return new ChildProcessResult(null, true, "Windows PackageManager result could not be read: " + ex.GetType().Name + ". Removal is not verified.");
+        }
     }
 
     private static string ResolveMicrosoftSystemTool(string fileName)

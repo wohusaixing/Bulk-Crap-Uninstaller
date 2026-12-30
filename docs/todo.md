@@ -77,7 +77,7 @@
 
 ## P4 安装/卸载覆盖范围 + 升级（新纳入范围）
 
-> 进度（2026-12-31）：卸载覆盖已新增类型化 SdbInst（Windows 目录内 `.sdb` 绝对路径，固定系统 `sdbinst.exe -u`）与受限 WindowsFeature（上游 RatingId 功能名 + 保守可选功能白名单，固定系统 `dism.exe` 禁用参数）；直接 EXE 适配扩展为 InnoSetup/Nsis/InstallShield/Unknown：只取上游绝对现有 `.exe`、拒绝 Windows 安装树/解释器/重解析等、忽略原始卸载字符串及参数（空参数）、invalid 签名拒绝、未签名仅如实警示；新增测试后全套102项通过。Store/MSIX、Steam/Oculus/Chocolatey/PowerShell/SimpleDelete、Scoop/官网/GitHub 升级仍未实现；未真实调用新卸载器/UAC。
+> 进度（2026-12-31）：卸载覆盖新增 SdbInst、受限 WindowsFeature、直接 EXE 的 InstallShield/Unknown，以及**受限 StoreApp/MSIX**（上游 Comment 全包名严格校验、排除系统/保护/Windows目录，进程内 Windows PackageManager.RemovePackageAsync，无 PowerShell/Helper；不开放清理；API成功仍只按新鲜盘点消失判 Verified）。新增测试后全套117项通过。Steam/Oculus/Chocolatey/PowerShell/SimpleDelete、Scoop/官网/GitHub 升级仍未实现；StoreApp 真实 API 未调用/UAC未验收，本机当前无 StoreApp 缓存可验证真实包名。
 
 ### 安装/卸载范围
 

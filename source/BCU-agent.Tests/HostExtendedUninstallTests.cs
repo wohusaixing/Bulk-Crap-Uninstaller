@@ -246,11 +246,14 @@ public sealed class HostExtendedUninstallTests
 
         var safe = Path.Combine(area.Outside, "safe-vendor-uninstaller.exe");
         File.WriteAllBytes(safe, new byte[] { 1 });
-        foreach (var kind in new[] { UninstallerType.Steam, UninstallerType.StoreApp, UninstallerType.Chocolatey, UninstallerType.Oculus, UninstallerType.PowerShell, UninstallerType.SimpleDelete, UninstallerType.WindowsUpdate })
+        foreach (var kind in new[] { UninstallerType.Steam, UninstallerType.Chocolatey, UninstallerType.Oculus, UninstallerType.PowerShell, UninstallerType.SimpleDelete, UninstallerType.WindowsUpdate })
         {
             Assert.IsFalse(UninstallMechanismSelector.TrySelect(DirectEntry(kind, safe), out _, out var reason, windows, signer), kind.ToString());
             StringAssert.Contains(reason, "not enabled", kind.ToString());
         }
+        // StoreApp now has its own typed API branch; an entry without a strict package full name identity is refused there, never as a direct executable.
+        Assert.IsFalse(UninstallMechanismSelector.TrySelect(DirectEntry(UninstallerType.StoreApp, safe), out _, out var storeReason, windows, signer));
+        StringAssert.Contains(storeReason, "StoreApp");
         var msiWithoutProduct = DirectEntry(UninstallerType.Msiexec, safe);
         msiWithoutProduct.BundleProviderKey = Guid.Empty;
         Assert.IsFalse(UninstallMechanismSelector.TrySelect(msiWithoutProduct, out _, out _, windows, signer));

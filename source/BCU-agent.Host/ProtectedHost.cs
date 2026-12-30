@@ -82,9 +82,10 @@ public sealed partial class ProtectedHost
             UninstallMechanismKind.DirectExecutable => "Registered direct uninstaller: " + mechanism.ExecutablePath,
             UninstallMechanismKind.SdbInst => "Windows compatibility database removal via system sdbinst.exe: " + mechanism.TargetIdentifier,
             UninstallMechanismKind.WindowsFeature => "Windows optional feature disable via system dism.exe: " + mechanism.TargetIdentifier,
+            UninstallMechanismKind.StoreApp => "Remove one exact MSIX/UWP package for the current user via in-process Windows PackageManager.RemovePackageAsync: " + mechanism.TargetIdentifier,
             _ => "unsupported mechanism"
         };
-        var systemToolMechanism = mechanism.Kind is UninstallMechanismKind.WindowsInstaller or UninstallMechanismKind.SdbInst or UninstallMechanismKind.WindowsFeature;
+        var systemToolMechanism = mechanism.Kind is UninstallMechanismKind.WindowsInstaller or UninstallMechanismKind.SdbInst or UninstallMechanismKind.WindowsFeature or UninstallMechanismKind.StoreApp;
         var facts = new List<HostFact>
         {
             new("Application", target.DisplayName ?? "(unnamed)"),
@@ -103,6 +104,7 @@ public sealed partial class ProtectedHost
             {
                 UninstallMechanismKind.SdbInst => "Remove one registered application-compatibility database below the Windows directory.",
                 UninstallMechanismKind.WindowsFeature => "Disable one allow-listed optional Windows feature system-wide. Restart may be required.",
+                UninstallMechanismKind.StoreApp => "Remove one exact MSIX/UWP package for the current user through the Windows deployment API. Package dependencies/frameworks and other packages are not targeted.",
                 _ => "Uninstall the single selected application record."
             })
         };
@@ -114,6 +116,7 @@ public sealed partial class ProtectedHost
                 UninstallMechanismKind.DirectExecutable => "The installed vendor uninstaller will run with this host's administrator token and may show its own UI.",
                 UninstallMechanismKind.SdbInst => "The Microsoft system sdbinst.exe will unregister the specified compatibility database. Applications relying on this shim may change behavior.",
                 UninstallMechanismKind.WindowsFeature => "Microsoft DISM will disable this optional Windows feature with /NoRestart. This is a system-wide change. Windows may require a restart; the host will not reboot.",
+                UninstallMechanismKind.StoreApp => "Windows PackageManager will remove the exact named MSIX/UWP package for the current user in-process. PowerShell and StoreAppHelper command strings from the registry are never executed.",
                 _ => "The selected uninstall mechanism is not supported."
             },
             "This action does not delete leftover files. Cleanup is offered separately only after fresh discovery confirms this target is gone.",
@@ -130,6 +133,8 @@ public sealed partial class ProtectedHost
             warnings.Add("Only an existing absolute .sdb file below the protected Windows directory and an exact '-u <path>' registered command are accepted. Other SdbInst command forms are refused. The raw uninstall string is never executed.");
         if (mechanism.Kind == UninstallMechanismKind.DirectExecutable)
             warnings.Add("Direct uninstaller coverage includes InnoSetup, Nsis, InstallShield and Unknown entries only when the upstream inventory already resolved an existing drive-rooted .exe outside the Windows directory. The raw UninstallString/QuietUninstallString is never executed and no argument is passed. Unsigned/invalid evidence is shown: invalid signatures are refused; unsigned uninstallers are not a signature guarantee. Some vendor uninstallers may require arguments or a specific UI and can fail or remain present after launch.");
+        if (mechanism.Kind == UninstallMechanismKind.StoreApp)
+            warnings.Add("Only a non-protected, non-system MSIX/UWP package outside the Windows directory is accepted. The full package identity must be an exact safe-character Comment value written by upstream StoreApp discovery; the raw Remove-AppxPackage / StoreAppHelper uninstall strings are ignored. Dependency frameworks and other packages are not removed. Windows may retain app data or report an asynchronous/unknown state; only fresh inventory disappearance is counted as verified.");
         if (!cleanupMechanismSupported)
             warnings.Add("Same-session file/directory/registry cleanup is not offered for this system-tool uninstall mechanism.");
         var proposal = new ActionProposal
