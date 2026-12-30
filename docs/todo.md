@@ -75,7 +75,7 @@
 
 ## P4 安装/卸载覆盖范围 + 升级（新纳入范围）
 
-> 进度（2026-12-31）：卸载覆盖已新增类型化 SdbInst（Windows 目录内 `.sdb` 绝对路径，固定系统 `sdbinst.exe -u`）与受限 WindowsFeature（上游 RatingId 功能名 + 保守可选功能白名单，固定系统 `dism.exe` 禁用参数，可能重启时未消失只报 Unverified，不提供清理）；新增测试后全套97项通过。其他直接 EXE/InstallShield、Store/MSIX、Winget 管理的特殊卸载器、Scoop/官网/GitHub 升级仍未实现；未真实调用 sdbinst/dism/UAC。
+> 进度（2026-12-31）：卸载覆盖已新增类型化 SdbInst（Windows 目录内 `.sdb` 绝对路径，固定系统 `sdbinst.exe -u`）与受限 WindowsFeature（上游 RatingId 功能名 + 保守可选功能白名单，固定系统 `dism.exe` 禁用参数）；直接 EXE 适配扩展为 InnoSetup/Nsis/InstallShield/Unknown：只取上游绝对现有 `.exe`、拒绝 Windows 安装树/解释器/重解析等、忽略原始卸载字符串及参数（空参数）、invalid 签名拒绝、未签名仅如实警示；新增测试后全套102项通过。Store/MSIX、Steam/Oculus/Chocolatey/PowerShell/SimpleDelete、Scoop/官网/GitHub 升级仍未实现；未真实调用新卸载器/UAC。
 
 ### 安装/卸载范围
 

@@ -173,6 +173,172 @@ public sealed class HostExtendedUninstallTests
         StringAssert.Contains(report.Summary, "allow-list");
     }
 
+    [TestMethod]
+    public void DirectExecutable_FourGenericKindsAreAcceptedWithEmptyArgumentsAndIgnoreRawCommands()
+    {
+        using var area = new TempArea();
+        var windows = Path.Combine(area.Root, "Windows");
+        Directory.CreateDirectory(windows);
+        var signer = new ScriptedSignatureVerifier("valid");
+        foreach (var kind in new[] { UninstallerType.InnoSetup, UninstallerType.Nsis, UninstallerType.InstallShield, UninstallerType.Unknown })
+        {
+            var exe = Path.Combine(area.Outside, kind + "-uninstall.exe");
+            File.WriteAllBytes(exe, new byte[] { 1, 2, 3 });
+            var entry = DirectEntry(kind, exe);
+            entry.UninstallString = "cmd.exe /c powershell -EncodedCommand injected";
+            entry.QuietUninstallString = "https://evil.invalid/payload.exe --force";
+            entry.UninstallerFullFilename = exe; // upstream setter re-extracts from raw strings; keep the already resolved executable explicit
+
+            Assert.IsTrue(UninstallMechanismSelector.TrySelect(entry, out var mechanism, out var reason, windows, signer), kind + ": " + reason);
+            Assert.IsNotNull(mechanism);
+            Assert.AreEqual(UninstallMechanismKind.DirectExecutable, mechanism!.Kind);
+            Assert.AreEqual(Path.GetFullPath(exe), mechanism.ExecutablePath);
+            Assert.AreEqual(0, mechanism.Arguments.Count, "Raw registry arguments must never be forwarded.");
+            Assert.AreEqual("valid", mechanism.SignatureStatus);
+            Assert.AreEqual("CN=Fixture Vendor", mechanism.SignerSubject);
+        }
+    }
+
+    [TestMethod]
+    public void DirectExecutable_RejectsRelativeNonExeMissingUncAdsAndWindowsTreePaths()
+    {
+        using var area = new TempArea();
+        var windows = Path.Combine(area.Root, "Windows");
+        Directory.CreateDirectory(windows);
+        var signer = new ScriptedSignatureVerifier("valid");
+        var txt = Path.Combine(area.Outside, "not-an-exe.txt");
+        File.WriteAllText(txt, "fixture");
+        var insideWindows = Path.Combine(windows, "vendor-uninstaller.exe");
+        File.WriteAllBytes(insideWindows, new byte[] { 1 });
+        var cases = new[]
+        {
+            ("relative", "fixture\\uninstall.exe", "drive-rooted"),
+            ("non-exe", txt, "not an .exe"),
+            ("missing", Path.Combine(area.Outside, "missing.exe"), "does not exist"),
+            ("unc", @"\\server\share\uninstall.exe", "drive-rooted"),
+            ("device", @"\\?\C:\outside\device.exe", "invalid characters"),
+            ("ads", Path.Combine(area.Outside, "vendor.exe") + ":hidden", "colon"),
+            ("windows-tree", insideWindows, "Windows installation directory")
+        };
+        foreach (var (name, path, expectedReason) in cases)
+        {
+            var entry = DirectEntry(UninstallerType.Unknown, path);
+            Assert.IsFalse(UninstallMechanismSelector.TrySelect(entry, out var mechanism, out var reason, windows, signer), name);
+            Assert.IsNull(mechanism, name);
+            StringAssert.Contains(reason, expectedReason, name);
+        }
+    }
+
+    [TestMethod]
+    public void DirectExecutable_RejectsGenericShellInterpretersAndSpecialUninstallerKinds()
+    {
+        using var area = new TempArea();
+        var windows = Path.Combine(area.Root, "Windows");
+        Directory.CreateDirectory(windows);
+        var signer = new ScriptedSignatureVerifier("valid");
+        foreach (var unsafeName in new[] { "cmd.exe", "powershell.exe", "pwsh.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "python.exe", "node.exe" })
+        {
+            var exe = Path.Combine(area.Outside, unsafeName);
+            File.WriteAllBytes(exe, new byte[] { 1 });
+            Assert.IsFalse(UninstallMechanismSelector.TrySelect(DirectEntry(UninstallerType.Unknown, exe), out _, out var reason, windows, signer), unsafeName);
+            StringAssert.Contains(reason, "generic command hosts", unsafeName);
+        }
+
+        var safe = Path.Combine(area.Outside, "safe-vendor-uninstaller.exe");
+        File.WriteAllBytes(safe, new byte[] { 1 });
+        foreach (var kind in new[] { UninstallerType.Steam, UninstallerType.StoreApp, UninstallerType.Chocolatey, UninstallerType.Oculus, UninstallerType.PowerShell, UninstallerType.SimpleDelete, UninstallerType.WindowsUpdate })
+        {
+            Assert.IsFalse(UninstallMechanismSelector.TrySelect(DirectEntry(kind, safe), out _, out var reason, windows, signer), kind.ToString());
+            StringAssert.Contains(reason, "not enabled", kind.ToString());
+        }
+        var msiWithoutProduct = DirectEntry(UninstallerType.Msiexec, safe);
+        msiWithoutProduct.BundleProviderKey = Guid.Empty;
+        Assert.IsFalse(UninstallMechanismSelector.TrySelect(msiWithoutProduct, out _, out _, windows, signer));
+    }
+
+    [TestMethod]
+    public void DirectExecutable_InvalidSignatureRejectedWhileUnsignedIsDisplayedButNotTrustedAsValid()
+    {
+        using var area = new TempArea();
+        var windows = Path.Combine(area.Root, "Windows");
+        Directory.CreateDirectory(windows);
+        var exe = Path.Combine(area.Outside, "vendor-uninstaller.exe");
+        File.WriteAllBytes(exe, new byte[] { 1, 2, 3 });
+
+        var invalid = new ScriptedSignatureVerifier("invalid");
+        Assert.IsFalse(UninstallMechanismSelector.TrySelect(DirectEntry(UninstallerType.InstallShield, exe), out _, out var reason, windows, invalid));
+        StringAssert.Contains(reason, "invalid signature");
+
+        var unsigned = new ScriptedSignatureVerifier("unsigned");
+        Assert.IsTrue(UninstallMechanismSelector.TrySelect(DirectEntry(UninstallerType.InstallShield, exe), out var mechanism, out reason, windows, unsigned), reason);
+        Assert.AreEqual("unsigned", mechanism!.SignatureStatus);
+        Assert.IsNull(mechanism.SignerSubject);
+        Assert.AreEqual(0, mechanism.Arguments.Count);
+    }
+
+    [TestMethod]
+    public async Task DirectExecutable_ProposalShowsKindSignatureAndLimitsThenLaunchesOnlyEmptyArgExecutable()
+    {
+        using var area = new TempArea();
+        var signedSource = Path.Combine(Environment.SystemDirectory, "where.exe");
+        Assert.IsTrue(File.Exists(signedSource), "Windows where.exe fixture is required.");
+        var exe = Path.Combine(area.Outside, "vendor-uninstaller.exe");
+        File.Copy(signedSource, exe);
+        var target = DirectEntry(UninstallerType.InstallShield, exe);
+        target.UninstallString = "powershell.exe -EncodedCommand malicious";
+        target.QuietUninstallString = "cmd.exe /c del /s /q C:\\";
+        target.UninstallerFullFilename = exe;
+        var scanner = new QueuedScanner(new[] { target }, new[] { target }, Array.Empty<ApplicationUninstallerEntry>());
+        var approval = new ApproveAll();
+        UninstallMechanism? observed = null;
+        var launcher = new RecordingLauncher(m => { observed = m; return new ChildProcessResult(0, false, "fixture removal"); });
+        var host = new ProtectedHost(scanner, launcher, approval, new MemoryAudit());
+
+        var report = await host.UninstallAsync(AppIdentity.Create(target));
+
+        Assert.AreEqual(HostFinalStatus.Verified, report.Status, report.Summary);
+        Assert.IsNotNull(observed);
+        Assert.AreEqual(UninstallMechanismKind.DirectExecutable, observed!.Kind);
+        Assert.AreEqual(Path.GetFullPath(exe), observed.ExecutablePath);
+        Assert.AreEqual(0, observed.Arguments.Count);
+        CollectionAssert.Contains(report.Facts.Select(x => x.Label).ToList(), "Uninstaller kind");
+        Assert.IsTrue(report.Facts.Any(x => x.Label == "Uninstaller kind" && x.Value == nameof(UninstallerType.InstallShield)));
+        var copiedSignature = new AuthenticodeVerifier().Inspect(exe);
+        Assert.AreNotEqual("invalid", copiedSignature.Status);
+        Assert.IsTrue(report.Facts.Any(x => x.Label == "Executable signature" && x.Value.StartsWith(copiedSignature.Status + ":", StringComparison.Ordinal)));
+        Assert.IsNotNull(approval.LastProposal);
+        Assert.IsTrue(approval.LastProposal!.Facts.Any(x => x.Label == "Arguments" && x.Value == "(none)"));
+        Assert.IsTrue(approval.LastProposal.Warnings.Any(x => x.Contains("Direct uninstaller coverage includes InnoSetup, Nsis, InstallShield and Unknown", StringComparison.Ordinal)));
+        Assert.IsTrue(approval.LastProposal.Warnings.Any(x => x.Contains("raw UninstallString/QuietUninstallString is never executed", StringComparison.Ordinal)));
+        Assert.IsFalse(approval.LastProposal.Warnings.Any(x => x.Contains("EncodedCommand malicious", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static ApplicationUninstallerEntry DirectEntry(UninstallerType kind, string path)
+    {
+        var entry = new ApplicationUninstallerEntry
+        {
+            DisplayName = "Direct fixture " + kind,
+            DisplayVersion = "1.0",
+            Publisher = "Fixture",
+            RegistryKeyName = "DirectFixture-" + kind,
+            RegistryPath = @"HKCU\Software\Fixture\" + kind,
+            UninstallerKind = kind,
+            UninstallString = "raw registry command is not used",
+            QuietUninstallString = "raw quiet command is not used",
+            UninstallerLocation = Path.GetDirectoryName(path) ?? string.Empty,
+            InstallLocation = Path.Combine(Path.GetTempPath(), "bcu-direct-fixture")
+        };
+        entry.UninstallerFullFilename = path; // must be last: raw string setters also recompute it upstream
+        return entry;
+    }
+
+    private sealed class ScriptedSignatureVerifier : ISignatureVerifier
+    {
+        private readonly string _status;
+        public ScriptedSignatureVerifier(string status) => _status = status;
+        public SignatureEvidence Inspect(string filePath) => new(_status, _status == "unsigned" ? null : "CN=Fixture Vendor", "scripted evidence");
+    }
+
     private static ApplicationUninstallerEntry Feature(string name)
     {
         var featureName = name.StartsWith("WindowsFeature_", StringComparison.Ordinal) ? name["WindowsFeature_".Length..] : name;
@@ -220,7 +386,8 @@ public sealed class HostExtendedUninstallTests
     private sealed class ApproveAll : IHostApprovalUi
     {
         public int Calls { get; private set; }
-        public bool Confirm(ActionProposal proposal) { Calls++; return true; }
+        public ActionProposal? LastProposal { get; private set; }
+        public bool Confirm(ActionProposal proposal) { Calls++; LastProposal = proposal; return true; }
     }
 
     private sealed class CountingApproval : IHostApprovalUi

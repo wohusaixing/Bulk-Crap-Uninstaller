@@ -43,9 +43,13 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
         }
         else if (mechanism.Kind == UninstallMechanismKind.DirectExecutable)
         {
-            executable = mechanism.ExecutablePath;
-            if (!Path.IsPathFullyQualified(executable))
-                throw new HostSecurityException("UNTRUSTED_PATH", "Direct uninstaller path is not absolute.");
+            var windowsRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!UninstallMechanismSelector.TryValidateDirectExecutablePath(mechanism.ExecutablePath, windowsRoot, out var validated, out var invalidReason)
+                || !string.Equals(validated, mechanism.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                throw new HostSecurityException("UNTRUSTED_PATH", "Direct uninstaller failed protected path validation: " + invalidReason);
+            if (mechanism.Arguments.Count != 0)
+                throw new HostSecurityException("UNEXPECTED_ARGUMENTS", "Direct-executable uninstallers are invoked with an empty argument vector.");
+            executable = validated!;
             PathSafety.EnsureNoReparse(executable);
             var signature = new AuthenticodeVerifier().Inspect(executable);
             if (signature.Status == "invalid")

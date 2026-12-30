@@ -32,6 +32,26 @@ public sealed record UninstallMechanism(
 
 public static class UninstallMechanismSelector
 {
+    private static readonly HashSet<UninstallerType> SupportedDirectExecutableKinds = new()
+    {
+        UninstallerType.InnoSetup,
+        UninstallerType.Nsis,
+        UninstallerType.InstallShield,
+        UninstallerType.Unknown
+    };
+
+    /// <summary>
+    /// Generic command hosts/interpreters are never legitimate targets for an unattended direct
+    /// uninstaller invocation. This complements the kind/path checks; it is not the only check.
+    /// </summary>
+    private static readonly HashSet<string> UnsafeDirectExecutableNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+        "rundll32.exe", "regsvr32.exe", "reg.exe", "regedit.exe", "explorer.exe", "msiexec.exe",
+        "sdbinst.exe", "dism.exe", "wsl.exe", "bash.exe", "certutil.exe", "netsh.exe", "sc.exe",
+        "installutil.exe", "python.exe", "pythonw.exe", "node.exe", "java.exe", "javaw.exe"
+    };
+
     private static readonly Regex SdbUninstallRegex = new(
         @"^\s*(?:""[^""\r\n]+\\sdbinst\.exe""|[A-Za-z]:\\[^""\r\n]*\\sdbinst\.exe|sdbinst(?:\.exe)?)\s+-u\s+(?:""(?<quoted>[A-Za-z]:\\[^""\r\n]+\.sdb)""|(?<bare>[A-Za-z]:\\[^\s""\r\n]+\.sdb))\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -70,7 +90,7 @@ public static class UninstallMechanismSelector
         "Microsoft-Hyper-V-Management-PowerShell"
     };
 
-    public static bool TrySelect(ApplicationUninstallerEntry entry, out UninstallMechanism? mechanism, out string reason, string? windowsDirectoryOverrideForTests = null)
+    public static bool TrySelect(ApplicationUninstallerEntry entry, out UninstallMechanism? mechanism, out string reason, string? windowsDirectoryOverrideForTests = null, ISignatureVerifier? signatureVerifier = null)
     {
         mechanism = null;
         reason = string.Empty;
@@ -103,23 +123,13 @@ public static class UninstallMechanismSelector
             return true;
         }
 
-        if (entry.UninstallerKind is UninstallerType.InnoSetup or UninstallerType.Nsis)
+        if (SupportedDirectExecutableKinds.Contains(entry.UninstallerKind))
         {
             var raw = entry.UninstallerFullFilename;
-            if (string.IsNullOrWhiteSpace(raw) || raw.IndexOfAny(new[] { '\r', '\n', '\0', '"' }) >= 0
-                || !Path.IsPathFullyQualified(raw)
-                || !string.Equals(Path.GetExtension(raw), ".exe", StringComparison.OrdinalIgnoreCase))
-            {
-                reason = "direct uninstaller path is not an absolute .exe";
+            var windowsRoot = Path.GetFullPath(windowsDirectoryOverrideForTests ?? Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+            if (!TryValidateDirectExecutablePath(raw, windowsRoot, out var full, out reason))
                 return false;
-            }
-            var full = Path.GetFullPath(raw);
-            if (!File.Exists(full))
-            {
-                reason = "direct uninstaller file does not exist";
-                return false;
-            }
-            var signature = new AuthenticodeVerifier().Inspect(full);
+            var signature = (signatureVerifier ?? new AuthenticodeVerifier()).Inspect(full!);
             if (signature.Status == "invalid")
             {
                 reason = "direct uninstaller has invalid signature evidence";
@@ -127,7 +137,7 @@ public static class UninstallMechanismSelector
             }
             // Deliberately no arguments from UninstallString/QuietUninstallString. Those strings are
             // untrusted registry text and may contain shell syntax. The vendor UI remains available.
-            mechanism = new UninstallMechanism(UninstallMechanismKind.DirectExecutable, full, Array.Empty<string>(), null, signature.Status, signature.SignerSubject);
+            mechanism = new UninstallMechanism(UninstallMechanismKind.DirectExecutable, full!, Array.Empty<string>(), null, signature.Status, signature.SignerSubject);
             return true;
         }
 
@@ -184,6 +194,64 @@ public static class UninstallMechanismSelector
 
         reason = $"uninstaller kind {entry.UninstallerKind} is not enabled in the trusted host";
         return false;
+    }
+
+    /// <summary>
+    /// Accepts only a drive-rooted existing .exe outside the Windows installation tree, with no
+    /// UNC/device/alternate-stream form and no generic interpreter/command-host filename.
+    /// Callers must still open/lock the file and revalidate identity before execution.
+    /// </summary>
+    public static bool TryValidateDirectExecutablePath(string? raw, string windowsDirectory, out string? fullPath, out string reason)
+    {
+        fullPath = null;
+        reason = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length > 4096 || raw.IndexOfAny(new[] { '\r', '\n', '\0', '"', '*', '?' }) >= 0)
+        {
+            reason = "direct uninstaller path is missing or contains invalid characters";
+            return false;
+        }
+        if (raw.Length < 4 || !char.IsAsciiLetter(raw[0]) || raw[1] != ':' || raw[2] != '\\')
+        {
+            reason = "direct uninstaller path must be a drive-rooted absolute path (no UNC, device or relative paths)";
+            return false;
+        }
+        if (raw.IndexOf(':', 2) >= 0)
+        {
+            reason = "direct uninstaller path contains an alternate-stream or unsupported colon";
+            return false;
+        }
+        string full;
+        try { full = Path.GetFullPath(raw); }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            reason = "direct uninstaller path is invalid";
+            return false;
+        }
+        if (!string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "direct uninstaller path is not an .exe";
+            return false;
+        }
+        var fileName = Path.GetFileName(full);
+        if (UnsafeDirectExecutableNames.Contains(fileName))
+        {
+            reason = "generic command hosts, interpreters and unrelated system tools are not allowed as direct uninstallers";
+            return false;
+        }
+        var normalizedWindows = Path.GetFullPath(windowsDirectory).TrimEnd('\\');
+        if (string.Equals(full.TrimEnd('\\'), normalizedWindows, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(normalizedWindows + "\\", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "direct uninstaller executable must not be inside the Windows installation directory";
+            return false;
+        }
+        if (!File.Exists(full))
+        {
+            reason = "direct uninstaller file does not exist";
+            return false;
+        }
+        fullPath = full;
+        return true;
     }
 
     /// <summary>Strictly extracts the .sdb target from the upstream-style uninstall string. The executable text is never executed.</summary>

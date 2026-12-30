@@ -91,6 +91,7 @@ public sealed partial class ProtectedHost
             new("Version", target.DisplayVersion ?? "unknown"),
             new("Publisher", target.Publisher ?? "unknown"),
             new("Install location", target.InstallLocation ?? "unknown"),
+            new("Uninstaller kind", target.UninstallerKind.ToString()),
             new("Mechanism", mechanismDescription),
             new("Arguments", mechanism.Arguments.Count == 0 ? "(none)" : string.Join(' ', mechanism.Arguments)),
             new("Executable signature", mechanism.SignatureStatus == "valid"
@@ -127,6 +128,8 @@ public sealed partial class ProtectedHost
             warnings.Add("Only a reviewed allow-list of optional features is enabled. Core features such as .NET, Windows Search and the printing foundation are refused. A pending disable that still appears in fresh inventory will be reported Unverified, not success.");
         if (mechanism.Kind == UninstallMechanismKind.SdbInst)
             warnings.Add("Only an existing absolute .sdb file below the protected Windows directory and an exact '-u <path>' registered command are accepted. Other SdbInst command forms are refused. The raw uninstall string is never executed.");
+        if (mechanism.Kind == UninstallMechanismKind.DirectExecutable)
+            warnings.Add("Direct uninstaller coverage includes InnoSetup, Nsis, InstallShield and Unknown entries only when the upstream inventory already resolved an existing drive-rooted .exe outside the Windows directory. The raw UninstallString/QuietUninstallString is never executed and no argument is passed. Unsigned/invalid evidence is shown: invalid signatures are refused; unsigned uninstallers are not a signature guarantee. Some vendor uninstallers may require arguments or a specific UI and can fail or remain present after launch.");
         if (!cleanupMechanismSupported)
             warnings.Add("Same-session file/directory/registry cleanup is not offered for this system-tool uninstall mechanism.");
         var proposal = new ActionProposal
