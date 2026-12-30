@@ -105,14 +105,16 @@ public sealed partial class ProtectedHost
             var none = Session(CleanupSessionStatus.NoSelection, "No cleanup candidates were selected. Nothing was moved.", Array.Empty<CleanupItemResult>(), Array.Empty<string>(), candidates);
             return WithCleanup(uninstallReport, none);
         }
-        var unsupported = distinct.Where(c => !c.SupportedCleanupType || c.ReviewState == CleanupReviewState.Unsupported
+        var unsupported = distinct.Where(c => !c.SupportedCleanupType || !CleanupCandidatePolicy.CanUserSelect(c.ReviewState)
+            || c.ReviewState == CleanupReviewState.Unsupported || c.ReviewState == CleanupReviewState.Blocked
+            || c.Evidence.Any(x => x.IsHardProtection)
             || c.Kind is not (CleanupKind.File or CleanupKind.Directory or CleanupKind.RegistryKey or CleanupKind.RegistryValue)
             || string.IsNullOrWhiteSpace(c.TargetPath)
             || (c.Kind is CleanupKind.RegistryKey or CleanupKind.RegistryValue && _registry == null)).ToList();
         if (unsupported.Count > 0)
         {
             var rejected = Session(CleanupSessionStatus.Rejected,
-                "The selection contained unsupported cleanup items or a cleanup engine is unavailable. The whole cleanup was rejected before any move; unsupported items are never passed to a quarantine engine.",
+                "The selection contained unsupported, hard-protected/blocked cleanup items or an unavailable engine. The whole cleanup was rejected before any move; unsupported and blocked items are never passed to a quarantine engine.",
                 Array.Empty<CleanupItemResult>(), unsupported.Select(c => c.DisplayName).ToArray(), candidates);
             return WithCleanup(uninstallReport, rejected);
         }

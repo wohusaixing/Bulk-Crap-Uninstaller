@@ -8,6 +8,7 @@ using BCU_agent.Shared;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Runtime.InteropServices;
 using UninstallTools;
+using UninstallTools.Junk.Confidence;
 
 namespace BCU_agent.Tests;
 
@@ -252,9 +253,76 @@ public sealed class HostCleanupTests
         var noEvidence = Array.Empty<CleanupEvidence>();
         Assert.IsTrue(CleanupCandidatePolicy.DefaultSelected("VeryGood", true, noEvidence));
         Assert.IsTrue(CleanupCandidatePolicy.DefaultSelected("Good", true, noEvidence));
-        var negative = new[] { new CleanupEvidence(4, "explicit connection"), new CleanupEvidence(-7, "directory still used") };
+        var negative = new[] { new CleanupEvidence(4, "explicit connection"), new CleanupEvidence(-2, "weak match") };
         Assert.AreEqual(CleanupReviewState.ReviewRequired, CleanupCandidatePolicy.ReviewState("Good", true, negative));
+        Assert.IsTrue(CleanupCandidatePolicy.CanUserSelect(CleanupReviewState.ReviewRequired));
+        var protectedByUse = new[] { new CleanupEvidence(4, "explicit connection"), new CleanupEvidence(-7, "directory still used", true, "DIRECTORY_STILL_USED") };
+        Assert.AreEqual(CleanupReviewState.Blocked, CleanupCandidatePolicy.ReviewState("VeryGood", true, protectedByUse));
+        Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("VeryGood", true, protectedByUse));
+        Assert.IsFalse(CleanupCandidatePolicy.CanUserSelect(CleanupReviewState.Blocked));
         Assert.AreEqual(CleanupReviewState.Unsupported, CleanupCandidatePolicy.ReviewState("VeryGood", false, noEvidence));
+    }
+
+    [TestMethod]
+    public void UpstreamHardProtectionClassifier_UsesRecordIdentityNotLocalizedTextOrScore()
+    {
+        var hard = new[]
+        {
+            ConfidenceRecords.DirectoryStillUsed,
+            ConfidenceRecords.ExecutablesArePresent,
+            ConfidenceRecords.ProgramNameIsStillUsed,
+            ConfidenceRecords.PublisherIsStillUsed,
+            ConfidenceRecords.UsedBySimilarNamedApp,
+            ConfidenceRecords.IsStoreApp
+        };
+        foreach (var record in hard)
+        {
+            Assert.IsTrue(CleanupHardProtection.TryGetCode(record, out var code), record.Reason);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(code));
+        }
+        var reviewOnly = new[]
+        {
+            ConfidenceRecords.ManyFilesArePresent,
+            ConfidenceRecords.ProductNameDodgyMatch,
+            ConfidenceRecords.CompanyNameDidNotMatch,
+            ConfidenceRecords.QuestionableDirectoryName,
+            ConfidenceRecords.ItemNameEqualsCompanyName,
+            ConfidenceRecords.DirectlyInsideKnownFolder,
+            ConfidenceRecords.FilesArePresent
+        };
+        foreach (var record in reviewOnly)
+            Assert.IsFalse(CleanupHardProtection.TryGetCode(record, out _), record.Reason);
+        // Same score and localized reason text, different instance: not mistakenly hard-protected.
+        var equalButDifferent = new ConfidenceRecord(-7, ConfidenceRecords.DirectoryStillUsed.Reason);
+        Assert.IsFalse(CleanupHardProtection.TryGetCode(equalButDifferent, out _));
+    }
+
+    [TestMethod]
+    public async Task SelectedBlockedHardProtectedFile_RejectsWholeCleanupBeforeAnyMoveOrCleanupAudit()
+    {
+        using var area = new TempCleanupArea();
+        var target = area.TargetApp();
+        var goodFile = area.File("good.dat", new byte[] { 5, 6 });
+        var protectedFile = area.File("still-in-use.dat", new byte[] { 7, 8 });
+        var good = Candidate(goodFile, "Good", CleanupReviewState.DefaultSelected);
+        var blocked = new CleanupCandidate(protectedFile, "FileSystemJunk", CleanupKind.File, "VeryGood",
+            new[] { new CleanupEvidence(20, "explicit connection"), new CleanupEvidence(-7, "directory still used", true, "DIRECTORY_STILL_USED") },
+            true, CleanupReviewState.Blocked, "Hard protection evidence is present.", protectedFile);
+        var scanner = new FakeResidualScanner(good, blocked);
+        // Simulate a compromised/over-broad UI that returns the blocked item anyway.
+        var ui = new FakeCleanupReview(_ => new[] { good, blocked });
+        var audit = new CleanupAudit();
+        var host = new ProtectedHost(new QueuedScanner(new[] { target }, new[] { target }, Array.Empty<ApplicationUninstallerEntry>()),
+            new FakeUninstaller(_ => new ChildProcessResult(0, false, "removed")), new FixedApproval(true), audit,
+            residualScanner: scanner, cleanupReviewUi: ui, quarantine: area.Engine);
+
+        var report = await host.UninstallAsync(AppIdentity.Create(target));
+
+        Assert.AreEqual(CleanupSessionStatus.Rejected, report.Cleanup?.Status, report.Cleanup?.Summary);
+        Assert.AreEqual(0, report.Cleanup!.Items.Count);
+        Assert.IsTrue(File.Exists(goodFile), "Forged blocked selection must reject before moving a supported file.");
+        Assert.IsTrue(File.Exists(protectedFile), "Blocked hard-protected file must never be moved.");
+        Assert.IsFalse(audit.Events.Any(x => x == "begin:CleanupFiles"), "No cleanup audit/move may begin after a forged blocked selection.");
     }
 
     [TestMethod]

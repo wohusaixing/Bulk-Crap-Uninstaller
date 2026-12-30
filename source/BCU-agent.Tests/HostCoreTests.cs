@@ -287,9 +287,15 @@ public sealed class HostCoreTests
         Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("Bad", true));
         Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("VeryGood", false));
         Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("Good", false));
-        var negative = new[] { new CleanupEvidence(4, "Explicit connection"), new CleanupEvidence(-7, "Directory still used") };
+        var negative = new[] { new CleanupEvidence(4, "Explicit connection"), new CleanupEvidence(-2, "weak name match") };
         Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("Good", true, negative));
         Assert.AreEqual(CleanupReviewState.ReviewRequired, CleanupCandidatePolicy.ReviewState("Good", true, negative));
+        Assert.IsTrue(CleanupCandidatePolicy.CanUserSelect(CleanupReviewState.ReviewRequired));
+        var hard = new[] { new CleanupEvidence(20, "connection", false), new CleanupEvidence(-7, "directory still used", true, "DIRECTORY_STILL_USED") };
+        Assert.IsFalse(CleanupCandidatePolicy.DefaultSelected("VeryGood", true, hard));
+        Assert.AreEqual(CleanupReviewState.Blocked, CleanupCandidatePolicy.ReviewState("VeryGood", true, hard));
+        Assert.IsFalse(CleanupCandidatePolicy.CanUserSelect(CleanupReviewState.Blocked));
+        Assert.IsFalse(CleanupCandidatePolicy.CanUserSelect(CleanupReviewState.Unsupported));
         Assert.AreEqual(CleanupReviewState.Unsupported, CleanupCandidatePolicy.ReviewState("VeryGood", false, Array.Empty<CleanupEvidence>()));
         Assert.AreEqual(CleanupReviewState.DefaultSelected, CleanupCandidatePolicy.ReviewState("Good", true, Array.Empty<CleanupEvidence>()));
     }

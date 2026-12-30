@@ -67,6 +67,8 @@
 
 ## P3 同会话清理增强
 
+> 进度（2026-12-31）：硬保护语义已落地：`CleanupReviewState.Blocked` + 证据硬保护标记；上游静态 `ConfidenceRecords` 身份的 DirectoryStillUsed/ExecutablesArePresent/ProgramNameIsStillUsed/PublisherIsStillUsed/UsedBySimilarNamedApp/IsStoreApp 被识别为硬保护，默认不勾、UI 不可选、宿主预检伪造也整次拒绝。弱不确定证据仍 ReviewRequired 可显式选择。全套104项通过；仍未真实 UI/UAC/清理验收，目录竞态/ADS/注册表ACL等限制仍在。
+
 - [ ] 细化候选保护状态：警告但可显式选择（低置信度） vs 结构/共享保护必须禁止；不再一个 bool 混用。共享/仍用/占用等保护不能靠用户勾选绕过。
 - [ ] 清理审阅窗可测试视图模型；默认勾选/不勾/Unsupported 禁用/警告后调整；真人或 CUA 验收待可交互时做。
 - [ ] 目录：缩小捕获与重命名间竞态（句柄/持锁/原子 rename 方案研究/原型）；隐藏 ADS 检测；明确恢复元数据范围；不能可靠备份的类别拒绝。

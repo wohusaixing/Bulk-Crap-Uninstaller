@@ -6,11 +6,36 @@
 using UninstallTools;
 using UninstallTools.Junk;
 using UninstallTools.Junk.Containers;
+using UninstallTools.Junk.Confidence;
 using BCU_agent.Shared;
 
 namespace BCU_agent.Host;
 
 public sealed record ResidualScanResult(IReadOnlyList<CleanupCandidate> Candidates, IReadOnlyList<string> ScanErrors);
+
+/// <summary>
+/// Classifies upstream confidence records that indicate a shared/still-used or Store-managed
+/// target. These are hard protection gates, not "low confidence" hints. Upstream adds the static
+/// <see cref="ConfidenceRecords"/> instances directly to the collection, so identity is reliable;
+/// we intentionally do not classify by localized reason text or by the numeric Change alone.
+/// Weak-match/uncertainty records (ProductNameDodgyMatch, CompanyNameDidNotMatch,
+/// QuestionableDirectoryName, ItemNameEqualsCompanyName, DirectlyInsideKnownFolder), heuristic
+/// size warnings (ManyFilesArePresent) and informational FileArePresent remain ReviewRequired.
+/// </summary>
+public static class CleanupHardProtection
+{
+    public static bool TryGetCode(ConfidenceRecord record, out string code)
+    {
+        if (ReferenceEquals(record, ConfidenceRecords.DirectoryStillUsed)) { code = "DIRECTORY_STILL_USED"; return true; }
+        if (ReferenceEquals(record, ConfidenceRecords.ExecutablesArePresent)) { code = "EXECUTABLES_PRESENT"; return true; }
+        if (ReferenceEquals(record, ConfidenceRecords.ProgramNameIsStillUsed)) { code = "PROGRAM_NAME_STILL_USED"; return true; }
+        if (ReferenceEquals(record, ConfidenceRecords.PublisherIsStillUsed)) { code = "PUBLISHER_STILL_USED"; return true; }
+        if (ReferenceEquals(record, ConfidenceRecords.UsedBySimilarNamedApp)) { code = "USED_BY_SIMILAR_NAMED_APP"; return true; }
+        if (ReferenceEquals(record, ConfidenceRecords.IsStoreApp)) { code = "STORE_APP_MANAGED"; return true; }
+        code = string.Empty;
+        return false;
+    }
+}
 
 public interface IResidualScanner
 {
@@ -96,12 +121,17 @@ public sealed class UpstreamResidualScanner : IResidualScanner
             }
             var confidence = junk.Confidence.GetConfidence().ToString();
             var evidence = junk.Confidence.ConfidenceParts
-                .Select(x => new CleanupEvidence(x.Change, x.Reason ?? string.Empty)).ToList();
+                .Select(x =>
+                {
+                    var hard = CleanupHardProtection.TryGetCode(x, out var code);
+                    return new CleanupEvidence(x.Change, x.Reason ?? string.Empty, hard, hard ? code : null);
+                }).ToList();
             var review = CleanupCandidatePolicy.ReviewState(confidence, supported, evidence);
             var reason = review switch
             {
                 CleanupReviewState.DefaultSelected => "Supported cleanup type; Good/VeryGood confidence with no negative evidence.",
                 CleanupReviewState.Unsupported => "This cleanup type/capability is not implemented and verified in the protected host yet.",
+                CleanupReviewState.Blocked => "Hard protection evidence is present (shared/still-used, executable files present, or Store-managed). This item cannot be selected or cleaned by the host.",
                 _ when evidence.Any(x => x.Change < 0) => "Negative evidence is present; review required and unchecked by default.",
                 _ => "Below default threshold (Good/VeryGood); review required and unchecked by default."
             };

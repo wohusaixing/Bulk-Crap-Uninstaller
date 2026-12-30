@@ -58,7 +58,7 @@ public sealed class WinFormsCleanupReviewUi : ICleanupReviewUi
             };
             var note = new Label
             {
-                Text = "Checked items only. Good/VeryGood supported files and eligible ordinary directories start checked; questionable or unsupported items start unchecked. Unsupported items cannot be checked. Cancel is the default.",
+                Text = "Checked items only. Good/VeryGood supported items start checked; questionable items start unchecked. Unsupported and hard-protected (shared/still-used/executable-present/Store-managed) items are visible but cannot be checked. Cancel is the default.",
                 Dock = DockStyle.Top,
                 Height = 46,
                 Padding = new Padding(16, 4, 16, 4)
@@ -73,6 +73,7 @@ public sealed class WinFormsCleanupReviewUi : ICleanupReviewUi
             foreach (var candidate in proposal.Candidates)
             {
                 var prefix = candidate.ReviewState == CleanupReviewState.Unsupported ? "[UNSUPPORTED] "
+                    : candidate.ReviewState == CleanupReviewState.Blocked ? "[BLOCKED — cannot select] "
                     : candidate.ReviewState == CleanupReviewState.ReviewRequired ? "[REVIEW, unchecked] " : "[DEFAULT, checked] ";
                 var index = _list.Items.Add(new CandidateRow(candidate, prefix + candidate.DisplayName));
                 if (candidate.ReviewState == CleanupReviewState.DefaultSelected)
@@ -128,13 +129,19 @@ public sealed class WinFormsCleanupReviewUi : ICleanupReviewUi
         {
             if (_initialising || e.Index < 0) return;
             var candidate = ((CandidateRow)_list.Items[e.Index]).Candidate;
-            if (e.NewValue == CheckState.Checked && candidate.ReviewState == CleanupReviewState.Unsupported)
+            if (e.NewValue == CheckState.Checked && !CleanupCandidatePolicy.CanUserSelect(candidate.ReviewState))
                 e.NewValue = CheckState.Unchecked;
         }
 
         private void OnExecuteClick(object? sender, EventArgs e)
         {
             var selected = SelectedCandidates;
+            if (selected.Any(x => !CleanupCandidatePolicy.CanUserSelect(x.ReviewState) || x.Evidence.Any(e => e.IsHardProtection)))
+            {
+                MessageBox.Show(this, "One or more selected items are unsupported or hard-protected and cannot be cleaned. Nothing was changed.",
+                    "BCU protected host — blocked selection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             if (selected.Any(x => x.ReviewState == CleanupReviewState.ReviewRequired))
             {
                 var question = MessageBox.Show(this,
@@ -168,6 +175,8 @@ public sealed class WinFormsCleanupReviewUi : ICleanupReviewUi
                 sb.AppendLine((part.Change >= 0 ? "+" : "") + part.Change + "  " + part.Reason);
             if (c.ReviewState == CleanupReviewState.Unsupported)
                 sb.AppendLine().AppendLine("This item cannot be cleaned by this host and cannot be checked. It remains visible so you know what was found and not covered.");
+            else if (c.ReviewState == CleanupReviewState.Blocked)
+                sb.AppendLine().AppendLine("Hard protection evidence says this item is shared, still used, contains executable content or is Store-managed. It cannot be checked and the host rejects any forged selection; user confirmation cannot override this protection.");
             else if (c.ReviewState == CleanupReviewState.ReviewRequired)
                 sb.AppendLine().AppendLine("This item is not checked by default. You may check it only after reviewing the negative or low-confidence evidence; the host will still reject it if its identity is unsafe or changed.");
             _details.Text = sb.ToString();
