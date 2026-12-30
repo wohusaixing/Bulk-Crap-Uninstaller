@@ -84,6 +84,8 @@
 > 更新2（2026-12-31）：GitHub **显式升级宿主路径**已实现并经标准输出独立复跑135项通过：精确 `upgrade-github --app-id --repo --tag --asset`，新鲜盘点映射同一仓库/版本可升级，GitHub tag release 查询、draft/prerelease拒绝、唯一 .msi/.exe GitHub资产、可选 digest 与实际 SHA256/大小/有效签名核对、保护暂存区、自有权重确认、确认后复核、固定 WindowsInstallerLauncher 执行、升级后唯一匹配目标版本才 Verified；无 digest 但有效签名可继续并警示。GUI 仅加了严格启动策略，尚无实际按钮/自动带入；未真实联网下载/执行/UAC。
 >
 > 更新3：GUI Installed software 页已接入只读 GitHub 检查后的资产选择与“Start protected GitHub upgrade…”按钮；仅 UpdateAvailable、repo/版本/资产严格匹配、宿主已部署签名有效时可用，只提交严格 `upgrade-github` UAC 高阶意图，不直接下载/执行。全套139项通过；仍未真实GUI/UAC/联网升级验收。
+>
+> 更新4（2026-12-31）：Scoop **只读更新检查**已实现并接入 GUI（默认/注入/SCOOP根，仅从 InstallLocation `<root>\apps\<app>` 明确映射，读取 current manifest/install/version 与指定桶或唯一匹配桶 manifest；多桶冲突/缺清单/坏JSON/非法版本/逃逸 Unknown；不调用 scoop/PowerShell/不写文件/不联网）。全套164项通过。Scoop 实际升级执行未实现且未在真实 Scoop 安装上验证；本机未安装 Scoop，测试全临时fixture。
 
 ### 安装/卸载范围
 

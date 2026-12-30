@@ -25,6 +25,7 @@ public sealed class MainForm : Form
     private readonly Button _refresh = new();
     private readonly Button _previewUninstall = new();
     private readonly Button _checkGitHubUpdate = new();
+    private readonly Button _checkScoopUpdate = new();
     private readonly ComboBox _gitHubAsset = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Button _runGitHubUpgrade = new();
     private readonly Label _gitHubUpgradeHint = new();
@@ -120,6 +121,10 @@ public sealed class MainForm : Form
         _checkGitHubUpdate.AutoSize = true;
         _checkGitHubUpdate.Click += async (_, _) => await CheckGitHubUpdateAsync();
         inventoryRow.Controls.Add(_checkGitHubUpdate);
+        _checkScoopUpdate.Text = "Check Scoop update (read-only)…";
+        _checkScoopUpdate.AutoSize = true;
+        _checkScoopUpdate.Click += (_, _) => CheckScoopUpdate();
+        inventoryRow.Controls.Add(_checkScoopUpdate);
         _runUninstall.Text = "Start protected uninstall…";
         _runUninstall.AutoSize = true;
         _runUninstall.Click += (_, _) => LaunchUninstall();
@@ -525,6 +530,13 @@ public sealed class MainForm : Form
         }
         if (!string.Equals(_gitHubCheckedAppId, app.Id, StringComparison.Ordinal))
             ClearGitHubSelection();
+        var scoopLine = "Scoop update check unavailable: Scoop update service is unavailable.";
+        if (_runtime != null)
+        {
+            scoopLine = ScoopUpdateUiPolicy.CanCheck(_runtime.ScoopUpdates, app, _busy, out var scoopReason)
+                ? "Scoop update check  : " + scoopReason
+                : "Scoop update check unavailable: " + scoopReason;
+        }
         _details.Text = string.Join(Environment.NewLine, new[]
         {
             app.DisplayName, new string('─', Math.Min(80, Math.Max(20, app.DisplayName.Length))),
@@ -540,6 +552,7 @@ public sealed class MainForm : Form
             $"Registry path     : {app.RegistryPath ?? "unknown"}",
             $"Uninstaller       : {app.UninstallerFullFilename ?? "unknown"}",
             $"GitHub repo       : {(GitHubUpdateService.TryMapRepository(app, out var repo) ? $"{repo.Owner}/{repo.Repository} (explicit metadata; not guessed)" : "not mapped")}",
+            scoopLine,
             string.Empty, "Preview only. A preview plan is not permission to execute."
         });
         UpdateButtons();
@@ -597,6 +610,38 @@ public sealed class MainForm : Form
             _status.Text = "GitHub update check unavailable. Nothing was changed.";
         }
         finally { SetBusy(false); }
+    }
+
+    private void CheckScoopUpdate()
+    {
+        if (_busy || _apps.SelectedItem is not AppRecord app || _runtime == null) return;
+        if (!ScoopUpdateUiPolicy.CanCheck(_runtime.ScoopUpdates, app, _busy, out var reason))
+        {
+            _status.Text = "Scoop update check unavailable: " + reason;
+            return;
+        }
+        _status.Text = "Reading local Scoop metadata (read-only)…";
+        try
+        {
+            var result = _runtime.ScoopUpdates.Check(app);
+            if (!string.Equals((_apps.SelectedItem as AppRecord)?.Id, app.Id, StringComparison.Ordinal))
+            {
+                _status.Text = "Scoop update check completed for a previously selected application; the stale result was discarded and nothing was changed.";
+                return;
+            }
+            _details.Text = FormatScoopUpdate(app, result);
+            _status.Text = result.Status switch
+            {
+                ScoopUpdateStatus.UpdateAvailable => "Scoop update check: the local bucket manifest reports a newer version. No scoop command was run and nothing was downloaded or upgraded.",
+                ScoopUpdateStatus.UpToDate => "Scoop update check: installed version is equal to or newer than the local bucket manifest. Nothing was changed.",
+                _ => "Scoop update check returned Unknown. Nothing was downloaded or upgraded."
+            };
+        }
+        catch (Exception ex)
+        {
+            _details.Text = "SCOOP UPDATE CHECK — READ-ONLY EVIDENCE\r\n\r\nScoop update check unavailable: " + ex.Message + "\r\nNo scoop command was run and nothing was downloaded or upgraded.";
+            _status.Text = "Scoop update check unavailable. Nothing was changed.";
+        }
     }
 
     private void ClearGitHubSelection()
@@ -872,6 +917,7 @@ public sealed class MainForm : Form
         var canUninstall = !_busy && app != null && app.UninstallPossible && !app.IsProtected && !app.SystemComponent;
         _previewUninstall.Enabled = canUninstall;
         _checkGitHubUpdate.Enabled = !_busy && app != null && GitHubUpdateService.TryMapRepository(app, out _);
+        _checkScoopUpdate.Enabled = ScoopUpdateUiPolicy.CanCheck(_runtime?.ScoopUpdates, app, _busy, out _);
         _runUninstall.Enabled = canUninstall && _host.Ready;
         var gitHubReason = string.Empty;
         var gitHubEligible = app != null
@@ -1007,6 +1053,30 @@ public sealed class MainForm : Form
         lines.Add(string.Empty);
         lines.Add("PROTECTED UPGRADE (GUI submits only a checked intent when eligible)");
         lines.Add("Select one .msi/.exe release asset above. The protected host will re-query this release, download to protected staging, verify the GitHub digest (when reported) plus actual SHA256/signature, and ask for its own confirmation. This GUI never downloads or executes the asset.");
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string FormatScoopUpdate(AppRecord app, ScoopUpdateResult result)
+    {
+        var lines = new List<string>
+        {
+            "SCOOP UPDATE CHECK — READ-ONLY LOCAL EVIDENCE",
+            "No scoop command, PowerShell, download, installer, upgrade or cleanup was started. Scoop files were only read.",
+            string.Empty,
+            $"Application           : {app.DisplayName}",
+            $"Install location      : {app.InstallLocation ?? "(not recorded)"}",
+            $"Scoop app             : {result.AppName ?? "not mapped"}",
+            $"Scoop root            : {result.ScoopRoot ?? "unavailable"}",
+            $"Bucket                : {result.Bucket ?? "not resolved"}",
+            $"Installed version     : {result.InstalledVersion ?? "unknown"}",
+            $"Available version     : {result.AvailableVersion ?? "unknown"}",
+            $"Status                : {result.Status}",
+            $"Reason                : {result.Reason ?? "(none)"}",
+            $"Installed metadata    : {result.InstalledManifestPath ?? "(not found)"}",
+            $"Available manifest    : {result.AvailableManifestPath ?? "(not found)"}",
+            string.Empty,
+            "The app mapping comes only from an InstallLocation under <Scoop root>\\apps\\<app>; display names are never guessed. Bucket manifests are matched by exact app name and ambiguous buckets, conflicting versions or unreadable metadata return Unknown. This check does not validate upgrades or create any upgrade permission."
+        };
         return string.Join(Environment.NewLine, lines);
     }
 
