@@ -12,7 +12,8 @@ public enum HostActionKind
     Uninstall,
     InstallFile,
     InstallWinget,
-    CleanupFiles
+    CleanupFiles,
+    RestoreBackup
 }
 
 public enum HostFinalStatus

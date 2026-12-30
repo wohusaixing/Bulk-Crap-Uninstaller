@@ -14,6 +14,7 @@ public sealed class FileHostAudit : IHostAudit
     private readonly object _gate = new();
     private readonly string _path;
     private readonly string _hostVersion;
+    private Guid? _primaryAttemptId;
 
     public FileHostAudit(string? path = null)
     {
@@ -24,8 +25,19 @@ public sealed class FileHostAudit : IHostAudit
             throw new HostSecurityException("AUDIT_NOT_PROVISIONED", "The protected audit directory does not exist.");
     }
 
-    public void Begin(Guid attemptId, HostActionKind kind, string targetDigest) =>
+    /// <summary>The first audited attempt belongs to the primary action; nested cleanup attempts do not replace it.</summary>
+    public Guid? PrimaryAttemptId { get { lock (_gate) return _primaryAttemptId; } }
+    public string AuditPath => _path;
+
+    public void Begin(Guid attemptId, HostActionKind kind, string targetDigest)
+    {
+        lock (_gate)
+        {
+            if (_primaryAttemptId == null)
+                _primaryAttemptId = attemptId;
+        }
         Append(new { type = "intent", attemptId, kind = kind.ToString(), targetDigest, hostVersion = _hostVersion, timestampUtc = DateTimeOffset.UtcNow });
+    }
 
     public void Phase(Guid attemptId, string phase) =>
         Append(new { type = "phase", attemptId, phase, timestampUtc = DateTimeOffset.UtcNow });

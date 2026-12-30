@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
+using BCU_agent.Shared;
 
 namespace BCU_agent.Gui;
 
@@ -38,6 +39,15 @@ public sealed class MainForm : Form
     private readonly Button _previewInstall = new();
     private readonly Button _runInstall = new();
     private readonly Label _hostState = new();
+    private readonly TextBox _hostResults = new();
+    private readonly Button _refreshHostResults = new();
+    private readonly TextBox _reviewOutput = new();
+    private readonly Button _exportAudit = new();
+    private readonly Button _listBackups = new();
+    private readonly Button _restoreBackup = new();
+    private readonly ComboBox _backupChoices = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly HostReviewStore _reviewStore = new();
+    private readonly System.Windows.Forms.Timer _resultTimer = new() { Interval = 2000 };
     private AgentRuntime? _runtime;
     private InventorySnapshot? _snapshot;
     private InstallerArtifact? _inspected;
@@ -45,6 +55,7 @@ public sealed class MainForm : Form
     private string? _wingetPreviewId;
     private string? _wingetPreviewVersion;
     private HostReadiness _host = new(false, "Checking protected host…", null);
+    private DateTimeOffset? _hostRequestedAt;
     private bool _busy;
 
     public MainForm()
@@ -69,7 +80,9 @@ public sealed class MainForm : Form
 
         Controls.Add(tabs);
         Controls.Add(bottom);
-        Shown += async (_, _) => { RefreshHostReadiness(); await LoadInventoryAsync(false); };
+        _resultTimer.Tick += (_, _) => { RefreshHostResultView(); RefreshReviewViews(); };
+        FormClosed += (_, _) => _resultTimer.Stop();
+        Shown += async (_, _) => { RefreshHostReadiness(); RefreshReviewViews(); _resultTimer.Start(); await LoadInventoryAsync(false); };
     }
 
     private TabPage BuildInstalledTab()
@@ -213,11 +226,66 @@ public sealed class MainForm : Form
 
     private TabPage BuildHostInfoTab()
     {
-        var page = new TabPage("Host & results");
-        _hostState.Dock = DockStyle.Fill;
-        _hostState.Padding = new Padding(20);
+        var page = new TabPage("Host, results & recovery");
+        _hostState.Dock = DockStyle.Top;
+        _hostState.Height = 176;
+        _hostState.AutoSize = false;
+        _hostState.Padding = new Padding(16, 10, 16, 6);
         _hostState.Text = "Checking…";
         _hostState.UseCompatibleTextRendering = false;
+
+        var inner = new TabControl { Dock = DockStyle.Fill };
+        var resultsPage = new TabPage("Results & status");
+        _hostResults.Dock = DockStyle.Fill;
+        _hostResults.Multiline = true;
+        _hostResults.ReadOnly = true;
+        _hostResults.WordWrap = false;
+        _hostResults.ScrollBars = ScrollBars.Both;
+        _hostResults.BackColor = Color.White;
+        _hostResults.Font = new Font("Consolas", 9.5f);
+        _hostResults.Text = "Reading display-only host result projection…";
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 42, Padding = new Padding(8), WrapContents = false };
+        _refreshHostResults.Text = "Refresh host readiness and results";
+        _refreshHostResults.AutoSize = true;
+        _refreshHostResults.Click += (_, _) => { RefreshHostReadiness(); RefreshHostResultView(); };
+        bar.Controls.Add(_refreshHostResults);
+        bar.Controls.Add(new Label { Text = "Display-only result projection; not approval. Updates every 2 seconds.", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
+        resultsPage.Controls.Add(_hostResults);
+        resultsPage.Controls.Add(bar);
+
+        var reviewPage = new TabPage("Audit & backups");
+        _reviewOutput.Dock = DockStyle.Fill;
+        _reviewOutput.Multiline = true;
+        _reviewOutput.ReadOnly = true;
+        _reviewOutput.WordWrap = false;
+        _reviewOutput.ScrollBars = ScrollBars.Both;
+        _reviewOutput.BackColor = Color.White;
+        _reviewOutput.Font = new Font("Consolas", 9.5f);
+        _reviewOutput.Text = "No audit or backup display copy loaded yet. Refresh, then use the protected host commands through UAC. Display copies are not authoritative and are never permission.";
+        var reviewBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 86, Padding = new Padding(8), WrapContents = true };
+        _exportAudit.Text = "Export protected audit…";
+        _exportAudit.AutoSize = true;
+        _exportAudit.Click += (_, _) => LaunchReviewHost(HostLaunchPolicy.BuildAuditArguments(), "audit export", expectNewResult: false);
+        reviewBar.Controls.Add(_exportAudit);
+        _listBackups.Text = "List protected backups…";
+        _listBackups.AutoSize = true;
+        _listBackups.Click += (_, _) => LaunchReviewHost(HostLaunchPolicy.BuildListBackupsArguments(), "backup listing", expectNewResult: false);
+        reviewBar.Controls.Add(_listBackups);
+        _backupChoices.Width = 330;
+        _backupChoices.SelectedIndexChanged += (_, _) => UpdateButtons();
+        reviewBar.Controls.Add(new Label { Text = "Backup:", AutoSize = true, Padding = new Padding(6, 7, 0, 0) });
+        reviewBar.Controls.Add(_backupChoices);
+        _restoreBackup.Text = "Restore selected backup…";
+        _restoreBackup.AutoSize = true;
+        _restoreBackup.Click += (_, _) => LaunchRestoreBackup();
+        reviewBar.Controls.Add(_restoreBackup);
+        reviewBar.Controls.Add(new Label { Text = "Audit/backup views are user-writable display copies written by the host. Restore revalidates and asks for confirmation in the host; the GUI never touches files or registry directly. Requires a deployed signed host and UAC.", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
+        reviewPage.Controls.Add(_reviewOutput);
+        reviewPage.Controls.Add(reviewBar);
+        inner.TabPages.Add(resultsPage);
+        inner.TabPages.Add(reviewPage);
+
+        page.Controls.Add(inner);
         page.Controls.Add(_hostState);
         return page;
     }
@@ -230,15 +298,108 @@ public sealed class MainForm : Form
             "Expected path: " + HostLaunchPolicy.ProtectedHostExecutable + "\r\n" +
             "Signed in: " + (_host.Signer ?? "unknown") + "\r\n" +
             "Ready: " + _host.Ready + "\r\n" + _host.Reason + "\r\n\r\n" +
-            "When ready, the uninstall/install buttons here only submit a checked high-level intent through UAC. " +
-            "The host re-discovers the target, shows its own confirmation window, performs the action and verifies with fresh discovery.\r\n\r\n" +
-            "RESULTS AND AUDIT\r\n" +
-            "The host shows its result in its own elevated window and writes a protected audit under ProgramData\\BCU Agent. " +
-            "This ordinary-user workbench does not bypass ACLs to read that audit; an audited result viewer is not implemented yet.\r\n\r\n" +
-            "CLEANUP\r\n" +
-            "Cleanup candidates are generated and reviewed only inside the same protected host session after a verified uninstall. " +
-            "This GUI never deletes files, directories or registry keys itself, and delayed cleanup is not implemented.";
+            "When ready, buttons here only submit checked high-level intents through UAC; the host re-discovers, confirms, performs and verifies.\r\n" +
+            "Runtime state is inferred from local request/result projections, not a protected process/lock feed. Protected audit remains authoritative.";
         UpdateButtons();
+        RefreshHostResultView();
+    }
+
+    private void RefreshHostResultView()
+    {
+        try
+        {
+            var store = new HostResultStore();
+            var load = store.ReadLatest();
+            var history = store.ListRecent(20);
+            var view = HostResultPresenter.Build(load, history, _host.Ready, _hostRequestedAt, DateTimeOffset.UtcNow);
+            _hostResults.Text = view.Text;
+        }
+        catch (Exception ex)
+        {
+            // Polling a corrupt/unavailable user projection must never crash the workbench.
+            _hostResults.Text = "Host result projection is unavailable: " + ex.GetType().Name;
+        }
+    }
+
+    private void RefreshReviewViews()
+    {
+        try
+        {
+            var audit = _reviewStore.ReadAudit();
+            var backups = _reviewStore.ReadBackups();
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("USER-WRITABLE DISPLAY COPIES — not authoritative, not approval");
+            sb.AppendLine("Protected audit/backups remain in the administrator-protected host store.");
+            sb.AppendLine();
+            sb.AppendLine("PROTECTED AUDIT VIEW");
+            if (audit.View == null)
+                sb.AppendLine("  " + (audit.Error ?? "unavailable"));
+            else
+            {
+                sb.AppendLine("  Generated: " + audit.View.GeneratedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " | limit " + audit.View.RequestedLimit + " | truncated=" + audit.View.Truncated + " | unreadableLines=" + audit.View.UnreadableLines);
+                if (audit.View.Events.Count == 0) sb.AppendLine("  No readable events.");
+                foreach (var e in audit.View.Events)
+                {
+                    var who = e.AttemptId != null && e.AttemptId.Length >= 8 ? e.AttemptId[..8] : "?";
+                    var action = e.Kind ?? e.Phase ?? e.Status ?? e.Type;
+                    var suffix = e.Detail != null ? " | " + e.Detail : e.Status != null ? " | status=" + e.Status : string.Empty;
+                    sb.AppendLine($"  {e.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} | {e.Type} | {who} | {action}{suffix}");
+                }
+            }
+            sb.AppendLine();
+            sb.AppendLine("PROTECTED BACKUPS VIEW");
+            if (backups.View == null)
+                sb.AppendLine("  " + (backups.Error ?? "unavailable"));
+            else
+            {
+                sb.AppendLine("  Generated: " + backups.View.GeneratedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " | backups=" + backups.View.Backups.Count + " | unreadableRecords=" + backups.View.UnreadableRecords);
+                if (backups.View.Backups.Count == 0) sb.AppendLine("  No backup records.");
+                foreach (var b in backups.View.Backups)
+                    sb.AppendLine($"  {b.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} | {b.Category} | {b.Status} | restorable={b.Restorable} | {b.DisplayTarget} | id={b.Id}");
+            }
+            _reviewOutput.Text = sb.ToString();
+
+            var selectedId = (_backupChoices.SelectedItem as BackupChoice)?.Entry.Id;
+            var choices = (backups.View?.Backups ?? Array.Empty<HostBackupEntryView>()).Select(x => new BackupChoice(x)).ToList();
+            var currentIds = string.Join(",", _backupChoices.Items.Cast<BackupChoice>().Select(x => x.Entry.Id));
+            var newIds = string.Join(",", choices.Select(x => x.Entry.Id));
+            if (currentIds != newIds)
+            {
+                _backupChoices.BeginUpdate();
+                _backupChoices.Items.Clear();
+                foreach (var choice in choices) _backupChoices.Items.Add(choice);
+                if (selectedId != null)
+                    for (var i = 0; i < _backupChoices.Items.Count; i++)
+                        if (_backupChoices.Items[i] is BackupChoice c && c.Entry.Id == selectedId) { _backupChoices.SelectedIndex = i; break; }
+                _backupChoices.EndUpdate();
+            }
+            UpdateButtons();
+        }
+        catch (Exception ex)
+        {
+            _reviewOutput.Text = "Audit/backup display projection is unavailable: " + ex.GetType().Name;
+        }
+    }
+
+    private void LaunchReviewHost(string arguments, string kind, bool expectNewResult)
+    {
+        if (_busy || !_host.Ready) return;
+        try
+        {
+            var info = HostLaunchPolicy.CreateStartInfo(arguments);
+            Process.Start(info);
+            if (expectNewResult) _hostRequestedAt = DateTimeOffset.UtcNow;
+            _status.Text = $"UAC / protected host {kind} requested. Complete the host's own window; the GUI only reads display copies.";
+            if (expectNewResult) RefreshHostResultView();
+        }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
+    private void LaunchRestoreBackup()
+    {
+        if (_busy || !_host.Ready || _backupChoices.SelectedItem is not BackupChoice choice || !choice.Entry.Restorable) return;
+        try { LaunchReviewHost(HostLaunchPolicy.BuildRestoreBackupArguments(choice.Entry.Id), "restore backup", expectNewResult: true); }
+        catch (Exception ex) { ShowLaunchError(ex); }
     }
 
     private async Task LoadInventoryAsync(bool refresh)
@@ -433,6 +594,8 @@ public sealed class MainForm : Form
     {
         var info = HostLaunchPolicy.CreateStartInfo(arguments);
         Process.Start(info);
+        _hostRequestedAt = DateTimeOffset.UtcNow;
+        RefreshHostResultView();
         _status.Text = $"UAC / protected host {kind} intent submitted. Complete the host's own confirmation window; this GUI is not the executor.";
     }
 
@@ -473,6 +636,22 @@ public sealed class MainForm : Form
         _runWinget.Text = !_host.Ready
             ? "Protected host not deployed"
             : canHostWinget ? "Start protected Winget install…" : "Preview exact Winget version first";
+        var canReview = !_busy && _host.Ready;
+        _exportAudit.Enabled = canReview;
+        _listBackups.Enabled = canReview;
+        _backupChoices.Enabled = canReview;
+        _restoreBackup.Enabled = canReview && _backupChoices.SelectedItem is BackupChoice choice && choice.Entry.Restorable;
+    }
+
+    private sealed class BackupChoice
+    {
+        public BackupChoice(HostBackupEntryView entry) => Entry = entry;
+        public HostBackupEntryView Entry { get; }
+        public override string ToString()
+        {
+            var target = Entry.DisplayTarget.Length > 72 ? Entry.DisplayTarget[..71] + "…" : Entry.DisplayTarget;
+            return Entry.Category + " | " + Entry.Status + (Entry.Restorable ? " | RESTORABLE" : "") + " | " + target + " | " + Entry.Id[..8];
+        }
     }
 
     private void DrawAppRow(object? sender, DrawItemEventArgs e)

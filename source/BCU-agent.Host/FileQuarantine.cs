@@ -36,6 +36,7 @@ public sealed partial class FileQuarantineEngine
     private readonly string _quarantineRoot;
     private readonly string[] _allowedRoots;
     private readonly string _sameVolumeRoot;
+    public string QuarantineRoot => _quarantineRoot;
 
     public FileQuarantineEngine(string? quarantineRoot = null, IEnumerable<string>? allowedRootsForTests = null)
     {

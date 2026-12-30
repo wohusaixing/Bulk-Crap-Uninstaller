@@ -65,6 +65,7 @@ public sealed class RegistryQuarantineEngine
 
     private readonly string _backupRoot;
     private readonly string? _testAllowedPrefix;
+    public string BackupRoot => _backupRoot;
     private int _nodeCount;
 
     /// <summary>

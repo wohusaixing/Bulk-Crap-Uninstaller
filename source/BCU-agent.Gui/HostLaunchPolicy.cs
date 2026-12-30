@@ -23,6 +23,10 @@ public static class HostLaunchPolicy
     private static readonly Regex WingetPackageId = new("^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$", RegexOptions.CultureInvariant);
     private static readonly Regex WingetVersion = new("^[0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedAudit = new("^host-audit --limit (?:[1-9][0-9]{0,2})$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedListBackups = new("^list-backups$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedRestoreBackup = new("^restore-backup --id [0-9a-f]{32}$", RegexOptions.CultureInvariant);
+    private static readonly Regex BackupId = new("^[0-9a-f]{32}$", RegexOptions.CultureInvariant);
     public static string ProtectedHostExecutable =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BCU Agent", "host", "bcu-agent-host.exe");
 
@@ -93,11 +97,42 @@ public static class HostLaunchPolicy
         return arguments;
     }
 
+    public static string BuildAuditArguments(int limit = 100)
+    {
+        if (limit is < 1 or > 500)
+            throw new ArgumentOutOfRangeException(nameof(limit), "Audit export limit must be between 1 and 500.");
+        var arguments = "host-audit --limit " + limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!CheckedAudit.IsMatch(arguments))
+            throw new ArgumentException("Audit export arguments are invalid.", nameof(limit));
+        return arguments;
+    }
+
+    public static string BuildListBackupsArguments() => "list-backups";
+
+    public static string BuildRestoreBackupArguments(string backupId)
+    {
+        var normalized = backupId?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (!BackupId.IsMatch(normalized))
+            throw new ArgumentException("Backup id must be exactly 32 lowercase hexadecimal GUID characters.", nameof(backupId));
+        var arguments = "restore-backup --id " + normalized;
+        if (!CheckedRestoreBackup.IsMatch(arguments))
+            throw new ArgumentException("Restore arguments are invalid.", nameof(backupId));
+        return arguments;
+    }
+
     public static ProcessStartInfo CreateStartInfo(string checkedArguments)
     {
+        var checkedAuditLimit = false;
+        if (!string.IsNullOrWhiteSpace(checkedArguments) && CheckedAudit.IsMatch(checkedArguments))
+        {
+            var limitText = checkedArguments["host-audit --limit ".Length..];
+            checkedAuditLimit = int.TryParse(limitText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                                && parsed is >= 1 and <= 500;
+        }
         if (string.IsNullOrWhiteSpace(checkedArguments)
-            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments)))
-            throw new ArgumentException("Only host high-level uninstall/install/Winget intents are permitted.", nameof(checkedArguments));
+            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments)
+                || checkedAuditLimit || CheckedListBackups.IsMatch(checkedArguments) || CheckedRestoreBackup.IsMatch(checkedArguments)))
+            throw new ArgumentException("Only host high-level uninstall/install/Winget/audit/backup intents are permitted.", nameof(checkedArguments));
         var host = ProtectedHostExecutable;
         return new ProcessStartInfo
         {
