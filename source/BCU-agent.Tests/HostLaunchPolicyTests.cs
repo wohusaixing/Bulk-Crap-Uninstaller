@@ -1,0 +1,85 @@
+/*
+    Copyright (c) 2026 BCU-agent contributors
+    Apache License Version 2.0
+*/
+
+using BCU_agent.Gui;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace BCU_agent.Tests;
+
+[TestClass]
+public sealed class HostLaunchPolicyTests
+{
+    [TestMethod]
+    public void Readiness_RequiresProtectedFileAndValidSignerEvidence()
+    {
+        var valid = new SignatureEvidence("valid", "CN=Protected Host Publisher", "WinVerifyTrust success");
+        Assert.IsTrue(HostLaunchPolicy.Inspect(true, false, valid).Ready);
+        Assert.IsFalse(HostLaunchPolicy.Inspect(false, false, valid).Ready);
+        Assert.IsFalse(HostLaunchPolicy.Inspect(true, true, valid).Ready);
+        Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, null).Ready);
+        Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, new SignatureEvidence("unsigned", null, "none")).Ready);
+        Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, new SignatureEvidence("valid", null, "no subject")).Ready);
+        StringAssert.Contains(HostLaunchPolicy.Inspect(false, false, null).Reason, "not installed");
+    }
+
+    [TestMethod]
+    public void UninstallIntent_AcceptsOnlyStrictLocalIdAndBuildsRunasStartInfo()
+    {
+        var args = HostLaunchPolicy.BuildUninstallArguments("app-0123456789abcdef");
+        Assert.AreEqual("uninstall --app-id app-0123456789abcdef", args);
+        var psi = HostLaunchPolicy.CreateStartInfo(args);
+        Assert.AreEqual(HostLaunchPolicy.ProtectedHostExecutable, psi.FileName);
+        Assert.AreEqual("runas", psi.Verb);
+        Assert.IsTrue(psi.UseShellExecute);
+        Assert.AreEqual(args, psi.Arguments);
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildUninstallArguments("app-0123456789abcdef --raw"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildUninstallArguments("C:\\Windows\\System32\\cmd.exe"));
+    }
+
+    [TestMethod]
+    public void InstallIntent_OnlyAcceptsHttpsVendorOrGithubAndOptionalPinnedHash()
+    {
+        var url = new Uri("https://example.test/Setup.exe?x=1&y=2");
+        var sha = new string('A', 64);
+        var args = HostLaunchPolicy.BuildInstallArguments(url, "vendor", sha);
+        Assert.AreEqual("install --url \"https://example.test/Setup.exe?x=1&y=2\" --source vendor --sha256 " + new string('a', 64), args);
+        Assert.AreEqual("install --url \"https://github.com/o/r/releases/download/v1/app.exe\" --source github",
+            HostLaunchPolicy.BuildInstallArguments(new Uri("https://github.com/o/r/releases/download/v1/app.exe"), "github", null));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildInstallArguments(new Uri("http://example.test/setup.exe"), "vendor", null));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildInstallArguments(new Uri("file:///C:/setup.exe"), "vendor", null));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildInstallArguments(new Uri("https://user:pass@example.test/a.exe"), "vendor", null));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildInstallArguments(url, "winget", null));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildInstallArguments(url, "vendor", "not-a-hash"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("cleanup --paths C:\\Windows"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("install --url x --arguments /S"));
+    }
+
+    [TestMethod]
+    public void WingetIntent_RequiresExactValidatedIdAndVersionAndNoExtraOptions()
+    {
+        var args = HostLaunchPolicy.BuildWingetInstallArguments("Notepad++.Notepad++", "8.9.9.1");
+        Assert.AreEqual("install-winget --id Notepad++.Notepad++ --version 8.9.9.1", args);
+        var psi = HostLaunchPolicy.CreateStartInfo(args);
+        Assert.AreEqual(HostLaunchPolicy.ProtectedHostExecutable, psi.FileName);
+        Assert.AreEqual("runas", psi.Verb);
+        Assert.IsTrue(psi.UseShellExecute);
+        Assert.AreEqual(args, psi.Arguments);
+
+        Assert.IsTrue(HostLaunchPolicy.TryBuildWingetInstallArguments("Vendor.Pkg_1+test", "1.2.3-rc.1+build", out var valid));
+        Assert.AreEqual("install-winget --id Vendor.Pkg_1+test --version 1.2.3-rc.1+build", valid);
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Notepad++.Notepad++", null, out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments(null, "1.0", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Notepad++.Notepad++", "1.0 --source evil", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Notepad++.Notepad++ --source winget", "1.0", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("-bad", "1.0", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("bad id", "1.0", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "-bad", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.0\n--force", out _));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --force"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --source winget"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("install-winget --id Good.Id"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("install-winget --id Good.Id --version 1.0 --silent"));
+    }
+}

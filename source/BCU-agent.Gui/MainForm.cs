@@ -1,0 +1,517 @@
+/*
+    Copyright (c) 2026 BCU-agent contributors
+    Apache License Version 2.0
+*/
+
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace BCU_agent.Gui;
+
+/// <summary>
+/// Normal-privilege human workbench. Read-only previews use the shared core directly. Mutation
+/// buttons can only start the separately deployed protected host through UAC with a checked
+/// high-level intent; this process never launches uninstallers or deletes files/registry keys.
+/// </summary>
+public sealed class MainForm : Form
+{
+    private readonly ListBox _apps = new();
+    private readonly TextBox _search = new();
+    private readonly TextBox _details = new();
+    private readonly Label _status = new();
+    private readonly Button _refresh = new();
+    private readonly Button _previewUninstall = new();
+    private readonly Button _runUninstall = new();
+    private readonly TextBox _wingetQuery = new();
+    private readonly TextBox _wingetId = new();
+    private readonly TextBox _wingetOutput = new();
+    private readonly Button _wingetSearch = new();
+    private readonly Button _wingetPreview = new();
+    private readonly Button _runWinget = new();
+    private readonly TextBox _url = new();
+    private readonly TextBox _expectedSha = new();
+    private readonly ComboBox _sourceKind = new();
+    private readonly TextBox _installerOutput = new();
+    private readonly Button _inspect = new();
+    private readonly Button _previewInstall = new();
+    private readonly Button _runInstall = new();
+    private readonly Label _hostState = new();
+    private AgentRuntime? _runtime;
+    private InventorySnapshot? _snapshot;
+    private InstallerArtifact? _inspected;
+    private Uri? _inspectedUri;
+    private string? _wingetPreviewId;
+    private string? _wingetPreviewVersion;
+    private HostReadiness _host = new(false, "Checking protected host…", null);
+    private bool _busy;
+
+    public MainForm()
+    {
+        Text = "BCU Agent — human workbench";
+        Font = new Font("Segoe UI", 10f);
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(1100, 700);
+        Size = new Size(1380, 860);
+
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        tabs.TabPages.Add(BuildInstalledTab());
+        tabs.TabPages.Add(BuildWingetTab());
+        tabs.TabPages.Add(BuildInstallerTab());
+        tabs.TabPages.Add(BuildHostInfoTab());
+
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10, 8, 10, 6) };
+        _status.Dock = DockStyle.Fill;
+        _status.Text = "Starting workbench…";
+        _status.AutoEllipsis = true;
+        bottom.Controls.Add(_status);
+
+        Controls.Add(tabs);
+        Controls.Add(bottom);
+        Shown += async (_, _) => { RefreshHostReadiness(); await LoadInventoryAsync(false); };
+    }
+
+    private TabPage BuildInstalledTab()
+    {
+        var page = new TabPage("Installed software");
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 52, Padding = new Padding(8), WrapContents = false };
+        top.Controls.Add(new Label { Text = "Search:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _search.Width = 300;
+        _search.PlaceholderText = "Name, publisher or install location";
+        _search.TextChanged += (_, _) => RenderApps();
+        top.Controls.Add(_search);
+        _refresh.Text = "Refresh fresh inventory";
+        _refresh.AutoSize = true;
+        _refresh.Click += async (_, _) => await LoadInventoryAsync(true);
+        top.Controls.Add(_refresh);
+        _previewUninstall.Text = "Preview uninstall (no execution)";
+        _previewUninstall.AutoSize = true;
+        _previewUninstall.Click += async (_, _) => await PreviewUninstallAsync();
+        top.Controls.Add(_previewUninstall);
+        _runUninstall.Text = "Start protected uninstall…";
+        _runUninstall.AutoSize = true;
+        _runUninstall.Click += (_, _) => LaunchUninstall();
+        top.Controls.Add(_runUninstall);
+
+        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 640 };
+        _apps.Dock = DockStyle.Fill;
+        _apps.IntegralHeight = false;
+        _apps.SelectedIndexChanged += (_, _) => RenderDetails();
+        _apps.DrawMode = DrawMode.OwnerDrawFixed;
+        _apps.ItemHeight = 22;
+        _apps.DrawItem += DrawAppRow;
+        split.Panel1.Controls.Add(_apps);
+        _details.Dock = DockStyle.Fill;
+        _details.Multiline = true;
+        _details.ReadOnly = true;
+        _details.ScrollBars = ScrollBars.Both;
+        _details.WordWrap = false;
+        _details.BackColor = Color.White;
+        _details.Font = new Font("Consolas", 9.5f);
+        split.Panel2.Controls.Add(_details);
+        split.Resize += (_, _) => { if (split.Width > 860) split.SplitterDistance = Math.Min(640, split.Width / 2); };
+        page.Controls.Add(split);
+        page.Controls.Add(top);
+        return page;
+    }
+
+    private TabPage BuildWingetTab()
+    {
+        var page = new TabPage("Winget discovery & preview");
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        row1.Controls.Add(new Label { Text = "Search packages:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _wingetQuery.Width = 380;
+        _wingetQuery.PlaceholderText = "e.g. Notepad++";
+        row1.Controls.Add(_wingetQuery);
+        _wingetSearch.Text = "Search Winget (read-only)";
+        _wingetSearch.AutoSize = true;
+        _wingetSearch.Click += async (_, _) => await WingetSearchAsync();
+        row1.Controls.Add(_wingetSearch);
+        top.Controls.Add(row1);
+        var row2 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        row2.Controls.Add(new Label { Text = "Exact package id:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _wingetId.Width = 380;
+        _wingetId.PlaceholderText = "e.g. Notepad++.Notepad++";
+        _wingetId.TextChanged += (_, _) =>
+        {
+            // A preview belongs to the exact id/version displayed at preview time. Editing the
+            // requested id invalidates it; the user must review a new preview before any launch.
+            _wingetPreviewId = null;
+            _wingetPreviewVersion = null;
+            UpdateButtons();
+        };
+        row2.Controls.Add(_wingetId);
+        _wingetPreview.Text = "Create install preview (no execution)";
+        _wingetPreview.AutoSize = true;
+        _wingetPreview.Click += async (_, _) => await PreviewWingetAsync();
+        row2.Controls.Add(_wingetPreview);
+        _runWinget.Text = "Preview exact Winget version first";
+        _runWinget.AutoSize = true;
+        _runWinget.Click += (_, _) => LaunchWinget();
+        row2.Controls.Add(_runWinget);
+        top.Controls.Add(row2);
+        _wingetOutput.Dock = DockStyle.Fill;
+        _wingetOutput.Multiline = true;
+        _wingetOutput.ReadOnly = true;
+        _wingetOutput.ScrollBars = ScrollBars.Both;
+        _wingetOutput.WordWrap = false;
+        _wingetOutput.BackColor = Color.White;
+        _wingetOutput.Font = new Font("Consolas", 9.5f);
+        _wingetOutput.Text = "Winget discovery and preview are read-only and use the shared core. When a preview identifies an exact package id and version, and a valid signed protected host is deployed, the execution button only submits install-winget --id <id> --version <version> through UAC. The host re-discovers the manifest and asks for its own confirmation. This GUI never calls winget install.\r\n";
+        page.Controls.Add(_wingetOutput);
+        page.Controls.Add(top);
+        return page;
+    }
+
+    private TabPage BuildInstallerTab()
+    {
+        var page = new TabPage("Verified file installer");
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        row1.Controls.Add(new Label { Text = "HTTPS installer URL:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _url.Width = 520;
+        _url.PlaceholderText = "https://github.com/… or vendor URL";
+        row1.Controls.Add(_url);
+        row1.Controls.Add(new Label { Text = "Source:", AutoSize = true, Padding = new Padding(8, 8, 0, 0) });
+        _sourceKind.DropDownStyle = ComboBoxStyle.DropDownList;
+        _sourceKind.Items.AddRange(new object[] { "vendor", "github" });
+        _sourceKind.SelectedIndex = 0;
+        _sourceKind.Width = 100;
+        row1.Controls.Add(_sourceKind);
+        top.Controls.Add(row1);
+        var row2 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        row2.Controls.Add(new Label { Text = "Expected SHA256 (optional):", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _expectedSha.Width = 400;
+        row2.Controls.Add(_expectedSha);
+        _inspect.Text = "Download & inspect only";
+        _inspect.AutoSize = true;
+        _inspect.Click += async (_, _) => await InspectInstallerAsync();
+        row2.Controls.Add(_inspect);
+        _previewInstall.Text = "Create install preview";
+        _previewInstall.AutoSize = true;
+        _previewInstall.Click += async (_, _) => await PreviewInstallAsync();
+        row2.Controls.Add(_previewInstall);
+        _runInstall.Text = "Start protected install…";
+        _runInstall.AutoSize = true;
+        _runInstall.Click += (_, _) => LaunchInstall();
+        row2.Controls.Add(_runInstall);
+        top.Controls.Add(row2);
+        _installerOutput.Dock = DockStyle.Fill;
+        _installerOutput.Multiline = true;
+        _installerOutput.ReadOnly = true;
+        _installerOutput.ScrollBars = ScrollBars.Both;
+        _installerOutput.WordWrap = false;
+        _installerOutput.BackColor = Color.White;
+        _installerOutput.Font = new Font("Consolas", 9.5f);
+        _installerOutput.Text = "Inspect downloads .exe/.msi into the normal-user quarantine; it never executes. Preview is not permission. Only a verified signature and protected-host confirmation can execute, and only for URLs inspected here.\r\n";
+        page.Controls.Add(_installerOutput);
+        page.Controls.Add(top);
+        return page;
+    }
+
+    private TabPage BuildHostInfoTab()
+    {
+        var page = new TabPage("Host & results");
+        _hostState.Dock = DockStyle.Fill;
+        _hostState.Padding = new Padding(20);
+        _hostState.Text = "Checking…";
+        _hostState.UseCompatibleTextRendering = false;
+        page.Controls.Add(_hostState);
+        return page;
+    }
+
+    private void RefreshHostReadiness()
+    {
+        _host = HostLaunchPolicy.InspectProduction();
+        _hostState.Text =
+            "PROTECTED EXECUTION HOST\r\n" +
+            "Expected path: " + HostLaunchPolicy.ProtectedHostExecutable + "\r\n" +
+            "Signed in: " + (_host.Signer ?? "unknown") + "\r\n" +
+            "Ready: " + _host.Ready + "\r\n" + _host.Reason + "\r\n\r\n" +
+            "When ready, the uninstall/install buttons here only submit a checked high-level intent through UAC. " +
+            "The host re-discovers the target, shows its own confirmation window, performs the action and verifies with fresh discovery.\r\n\r\n" +
+            "RESULTS AND AUDIT\r\n" +
+            "The host shows its result in its own elevated window and writes a protected audit under ProgramData\\BCU Agent. " +
+            "This ordinary-user workbench does not bypass ACLs to read that audit; an audited result viewer is not implemented yet.\r\n\r\n" +
+            "CLEANUP\r\n" +
+            "Cleanup candidates are generated and reviewed only inside the same protected host session after a verified uninstall. " +
+            "This GUI never deletes files, directories or registry keys itself, and delayed cleanup is not implemented.";
+        UpdateButtons();
+    }
+
+    private async Task LoadInventoryAsync(bool refresh)
+    {
+        if (_busy) return;
+        SetBusy(true);
+        _status.Text = refresh ? "Scanning installed software… this can take tens of seconds." : "Loading inventory snapshot…";
+        try
+        {
+            var runtime = _runtime ??= await Task.Run(() => AgentRuntime.Create());
+            _snapshot = refresh
+                ? await Task.Run(() => runtime.Inventory.RefreshAsync())
+                : await Task.Run(() => runtime.Inventory.GetAsync(false));
+            RenderApps();
+            _status.Text = $"READ-ONLY | {_snapshot.Count} applications | scan at {_snapshot.CapturedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} | elevated={_snapshot.IsElevated}";
+        }
+        catch (Exception ex) { _status.Text = "Inventory unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private void RenderApps()
+    {
+        var previousId = (_apps.SelectedItem as AppRecord)?.Id;
+        var needle = _search.Text.Trim();
+        var apps = _snapshot?.Apps ?? new List<AppRecord>();
+        var filtered = string.IsNullOrEmpty(needle)
+            ? apps
+            : apps.Where(x => Contains(x.DisplayName, needle) || Contains(x.Publisher, needle) || Contains(x.InstallLocation, needle)).ToList();
+        _apps.BeginUpdate();
+        try
+        {
+            _apps.Items.Clear();
+            foreach (var app in filtered) _apps.Items.Add(app);
+            if (previousId != null)
+                for (var i = 0; i < _apps.Items.Count; i++)
+                    if (_apps.Items[i] is AppRecord r && r.Id == previousId) { _apps.SelectedIndex = i; break; }
+        }
+        finally { _apps.EndUpdate(); }
+        RenderDetails();
+    }
+
+    private void RenderDetails()
+    {
+        if (_apps.SelectedItem is not AppRecord app)
+        {
+            _details.Text = "Select an application to inspect its recorded evidence.\r\n\r\nPreview and protected execution are separate. This process never removes software itself.";
+            UpdateButtons();
+            return;
+        }
+        _details.Text = string.Join(Environment.NewLine, new[]
+        {
+            app.DisplayName, new string('─', Math.Min(80, Math.Max(20, app.DisplayName.Length))),
+            $"Local inventory id : {app.Id}",
+            $"Version           : {app.DisplayVersion ?? "unknown"}",
+            $"Publisher         : {app.Publisher ?? "unknown"}",
+            $"Install location  : {app.InstallLocation ?? "unknown"}",
+            $"Estimated size KB : {app.EstimatedSizeKb}",
+            $"Uninstall kind    : {app.UninstallerKind ?? "unknown"}",
+            $"Registered        : {app.IsRegistered}    Orphaned: {app.IsOrphaned}",
+            $"Protected         : {app.IsProtected}    System component: {app.SystemComponent}",
+            $"Uninstall possible: {app.UninstallPossible}    Quiet possible: {app.QuietUninstallPossible}",
+            $"Registry path     : {app.RegistryPath ?? "unknown"}",
+            $"Uninstaller       : {app.UninstallerFullFilename ?? "unknown"}",
+            string.Empty, "Preview only. A preview plan is not permission to execute."
+        });
+        UpdateButtons();
+    }
+
+    private async Task PreviewUninstallAsync()
+    {
+        if (_busy || _apps.SelectedItem is not AppRecord app || _runtime == null) return;
+        SetBusy(true);
+        _status.Text = "Preparing uninstall preview (no changes)…";
+        try
+        {
+            var plan = await _runtime.Plans.CreateUninstallPlanAsync(new[] { app.Id }, quiet: false);
+            _details.Text = FormatPlan(plan);
+            _status.Text = "Uninstall preview created. Nothing was started.";
+        }
+        catch (Exception ex) { _status.Text = "Preview unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task WingetSearchAsync()
+    {
+        if (_busy || _runtime == null) return;
+        SetBusy(true);
+        _wingetOutput.Text = "Searching Winget (read-only)…";
+        try
+        {
+            var output = await _runtime.Winget.SearchAsync(_wingetQuery.Text);
+            _wingetOutput.Text = $"READ-ONLY Winget search | exit={output.ExitCode}\r\n\r\n{Clip(output.Combined, 200000)}\r\n\r\nRaw output is evidence, not parsed installed state.";
+            _status.Text = "Winget search finished (read-only).";
+        }
+        catch (Exception ex) { _wingetOutput.Text = "Winget search unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task PreviewWingetAsync()
+    {
+        if (_busy || _runtime == null) return;
+        _wingetPreviewId = null;
+        _wingetPreviewVersion = null;
+        SetBusy(true);
+        _wingetOutput.Text = "Preparing Winget install preview (no changes)…";
+        try
+        {
+            var plan = await _runtime.Plans.CreateWingetInstallPlanAsync(_wingetId.Text.Trim(), "winget", null, null, false);
+            var payload = System.Text.Json.JsonSerializer.Deserialize<WingetInstallPayload>(plan.Payload, JsonDefaults.Options);
+            var exactVersion = payload?.Version ?? payload?.DisplayVersion;
+            if (plan.Kind == PlanKinds.WingetInstall && payload != null
+                && HostLaunchPolicy.TryBuildWingetInstallArguments(payload.PackageId, exactVersion, out _))
+            {
+                _wingetPreviewId = payload.PackageId;
+                _wingetPreviewVersion = exactVersion;
+                _wingetOutput.Text = FormatPlan(plan) + "\r\n\r\nExact package id/version available for protected execution. Nothing has been executed. The start button requires a deployed, validly signed host and submits only the checked high-level intent through UAC; the host rechecks the official source, version and hash before its own confirmation.";
+                _status.Text = "Winget preview created with exact evidence. Nothing was started.";
+            }
+            else
+            {
+                _wingetOutput.Text = FormatPlan(plan) + "\r\n\r\nPreview only. Protected execution stays disabled because the preview does not identify a valid exact package id and version.";
+                _status.Text = "Winget preview created without an exact executable pin. Nothing was started.";
+            }
+        }
+        catch (Exception ex) { _wingetOutput.Text = "Winget preview unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task InspectInstallerAsync()
+    {
+        if (_busy || _runtime == null) return;
+        _inspected = null; _inspectedUri = null;
+        SetBusy(true);
+        _installerOutput.Text = "Downloading into the normal-user quarantine and inspecting. Nothing will be executed…";
+        try
+        {
+            var urlText = _url.Text.Trim();
+            if (!Uri.TryCreate(urlText, UriKind.Absolute, out var uri)) throw new InvalidOperationException("Enter an absolute HTTPS installer URL.");
+            var artifact = await _runtime.Installers.InspectAsync(url: urlText, localPath: null, sourceKind: _sourceKind.SelectedItem?.ToString(), expectedSha256: EmptyToNull(_expectedSha.Text));
+            _inspected = artifact; _inspectedUri = uri;
+            _installerOutput.Text = FormatArtifact(artifact) + "\r\n\r\nNOT EXECUTED. Inspect only writes the quarantine/evidence. Preview and protected install are separate.";
+            _status.Text = "Installer inspected; nothing was executed.";
+        }
+        catch (Exception ex) { _installerOutput.Text = "Inspection unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task PreviewInstallAsync()
+    {
+        if (_busy || _runtime == null || _inspected == null) return;
+        SetBusy(true);
+        try
+        {
+            var plan = await _runtime.Plans.CreateFileInstallPlanAsync(_inspected.Id, null, allowUnsigned: false);
+            _installerOutput.Text = FormatPlan(plan) + "\r\n\r\nThis is a preview only, not execution permission.";
+            _status.Text = "File install preview created. Nothing was started.";
+        }
+        catch (Exception ex) { _installerOutput.Text = "Install preview unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private void LaunchUninstall()
+    {
+        if (_busy || !_host.Ready || _apps.SelectedItem is not AppRecord app || app.IsProtected || app.SystemComponent || !app.UninstallPossible) return;
+        try { LaunchCheckedHost(HostLaunchPolicy.BuildUninstallArguments(app.Id), "uninstall"); }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
+    private void LaunchInstall()
+    {
+        if (_busy || !_host.Ready || _inspected == null || _inspectedUri == null || _inspected.SignatureStatus != "valid") return;
+        try
+        {
+            var args = HostLaunchPolicy.BuildInstallArguments(_inspectedUri, _inspected.SourceKind, _inspected.Sha256);
+            LaunchCheckedHost(args, "install");
+        }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
+    private void LaunchWinget()
+    {
+        if (_busy || !_host.Ready || _wingetPreviewId == null || _wingetPreviewVersion == null) return;
+        try
+        {
+            var args = HostLaunchPolicy.BuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion);
+            LaunchCheckedHost(args, "Winget install");
+        }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
+    private void LaunchCheckedHost(string arguments, string kind)
+    {
+        var info = HostLaunchPolicy.CreateStartInfo(arguments);
+        Process.Start(info);
+        _status.Text = $"UAC / protected host {kind} intent submitted. Complete the host's own confirmation window; this GUI is not the executor.";
+    }
+
+    private void ShowLaunchError(Exception ex)
+    {
+        if (ex is Win32Exception win && win.NativeErrorCode == 1223)
+            _status.Text = "UAC was cancelled. Nothing was started.";
+        else
+            _status.Text = "Protected host was not started: " + ex.Message;
+    }
+
+    private void SetBusy(bool value)
+    {
+        _busy = value;
+        _refresh.Enabled = !value;
+        _wingetSearch.Enabled = !value;
+        _wingetPreview.Enabled = !value;
+        _inspect.Enabled = !value;
+        _previewInstall.Enabled = !value;
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var app = _apps.SelectedItem as AppRecord;
+        var canUninstall = !_busy && app != null && app.UninstallPossible && !app.IsProtected && !app.SystemComponent;
+        _previewUninstall.Enabled = canUninstall;
+        _runUninstall.Enabled = canUninstall && _host.Ready;
+        _previewInstall.Enabled = !_busy && _inspected != null;
+        var canHostInstall = !_busy && _host.Ready && _inspected != null && _inspectedUri != null
+            && _inspected.SignatureStatus == "valid" && _inspected.SourceKind is "github" or "vendor";
+        _runInstall.Enabled = canHostInstall;
+        var canHostWinget = !_busy && _host.Ready && _wingetPreviewId != null && _wingetPreviewVersion != null
+            && HostLaunchPolicy.TryBuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion, out _);
+        _runWinget.Enabled = canHostWinget;
+        _runUninstall.Text = _host.Ready ? "Start protected uninstall…" : "Protected host not deployed";
+        _runInstall.Text = _host.Ready ? "Start protected install…" : "Protected host not deployed";
+        _runWinget.Text = !_host.Ready
+            ? "Protected host not deployed"
+            : canHostWinget ? "Start protected Winget install…" : "Preview exact Winget version first";
+    }
+
+    private void DrawAppRow(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        e.DrawBackground();
+        if (_apps.Items[e.Index] is AppRecord app)
+        {
+            var brush = (e.State & DrawItemState.Selected) != 0 ? SystemBrushes.HighlightText : SystemBrushes.ControlText;
+            var version = app.DisplayVersion is { Length: > 28 } v ? v[..27] + "…" : app.DisplayVersion ?? "";
+            var text = $"{app.DisplayName}    {version}    [{app.UninstallerKind ?? "?"}]";
+            e.Graphics.DrawString(text, e.Font ?? Font, brush, new RectangleF(e.Bounds.X + 4, e.Bounds.Y + 2, e.Bounds.Width - 8, e.Bounds.Height - 2));
+        }
+        e.DrawFocusRectangle();
+    }
+
+    private static string FormatPlan(ActionPlan plan) =>
+        $"PREVIEW ONLY — {plan.Summary}{Environment.NewLine}Plan id: {plan.Id}{Environment.NewLine}{Environment.NewLine}" +
+        string.Join(Environment.NewLine, plan.PreviewLines) + Environment.NewLine + Environment.NewLine + plan.ConfirmationHint;
+
+    private static string FormatArtifact(InstallerArtifact a) => string.Join(Environment.NewLine, new[]
+    {
+        "QUARANTINED INSTALLER EVIDENCE — NOT EXECUTED",
+        $"Artifact id    : {a.Id}",
+        $"File           : {a.FileName}",
+        $"Size (bytes)   : {a.SizeBytes}",
+        $"Source kind    : {a.SourceKind}",
+        $"Source URL     : {a.SourceUrl}",
+        $"Final URL      : {a.FinalUrl ?? "(no redirect)"}",
+        $"SHA256         : {a.Sha256}",
+        $"Expected hash  : {a.ExpectedSha256 ?? "(none pinned)"}",
+        $"Authenticode   : {a.SignatureStatus}",
+        $"Signer         : {a.SignerSubject ?? "unknown"}",
+        $"Company/Product: {a.CompanyName ?? "unknown"} / {a.ProductName ?? "unknown"}",
+        $"Trust decision : {a.TrustDecision}",
+        "Trust reasons  :", string.Join(Environment.NewLine, a.TrustReasons.Select(x => "  - " + x))
+    });
+
+    private static string Clip(string text, int max) => text.Length <= max ? text : text[..max] + "\r\n… truncated for display …";
+    private static string? EmptyToNull(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    private static bool Contains(string? value, string needle) => value?.Contains(needle, StringComparison.OrdinalIgnoreCase) == true;
+}

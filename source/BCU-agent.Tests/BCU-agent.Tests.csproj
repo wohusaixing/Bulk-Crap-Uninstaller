@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<OutputType>Library</OutputType>
+		<RootNamespace>BCU_agent.Tests</RootNamespace>
+		<AssemblyName>BCU-agent.Tests</AssemblyName>
+		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+		<IsPackable>false</IsPackable>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\BCU-agent\BCU-agent.csproj" />
+		<ProjectReference Include="..\BCU-agent.Shared\BCU-agent.Shared.csproj" />
+		<ProjectReference Include="..\BCU-agent.Host\BCU-agent.Host.csproj" />
+		<ProjectReference Include="..\BCU-agent.Gui\BCU-agent.Gui.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.9.0" />
+		<PackageReference Include="MSTest.TestAdapter" Version="4.4.0" />
+		<PackageReference Include="MSTest.TestFramework" Version="4.4.0" />
+	</ItemGroup>
+</Project>

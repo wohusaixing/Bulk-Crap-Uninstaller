@@ -15,6 +15,57 @@ Bulk Crap Uninstaller is licensed under Apache 2.0 open source license, and can 
 
 [Read the online documentation](https://htmlpreview.github.io/?https://github.com/Klocman/Bulk-Crap-Uninstaller/blob/master/doc/BCU_manual.html) if you have any questions or issues (the help file included with all releases). If you didn't find an answer to your question, feel free to [open a new issue](https://github.com/Klocman/Bulk-Crap-Uninstaller/issues/new).
 
+## AI agent interface (this fork): read-only inventory and preview plans
+
+This fork adds **`BCU-agent`**, a machine-readable, model-agnostic interface over BCU's `UninstallTools` and Winget. The user-confirmed product scope is installation, uninstallation, and leftover cleanup (upgrades are deferred), with cleanup confirmed separately. The integrated CLI/MCP remains **read-only and preview-only**: it cannot install, uninstall, delete leftovers, elevate, or request UAC. The upstream GUI and console are unchanged.
+
+An independent review of the first experimental executor found blockers in privileged-plan integrity, executable path resolution, and cleanup context. Those files and all mutating CLI/MCP actions were removed. A **separate experimental protected host** is now being implemented under `source/BCU-agent.Host` from a reviewed threat-model design; it is not a helper of the read-only plans and does not restore them. See [`docs/protected-execution-design.md`](docs/protected-execution-design.md). It has not been installed, signed for production, or run through real UAC/install/uninstall tests, and its end-to-end cleanup flow is not yet delivered. Actual software changes therefore remain manual for now.
+
+### Build and test
+
+The core library has COM references, so use Visual Studio's MSBuild, not plain `dotnet build`.
+
+```powershell
+$msbuild = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe'
+& $msbuild source\BCU-agent.Tests\BCU-agent.Tests.csproj /restore /t:Build /p:Configuration=Release /p:Platform=AnyCPU /v:minimal
+dotnet test source\BCU-agent.Tests\BCU-agent.Tests.csproj --no-build --no-restore --configuration Release -p:Platform=AnyCPU
+.\bin\Release\AnyCPU\bcu-agent.exe help
+```
+
+### Read-only workflow
+
+```text
+inventory --refresh                    # local snapshot; later queries are fast
+app --id <id>
+winget-search --query <text>           # raw Winget evidence
+inspect-installer --url ... --source-kind github|vendor
+inspect-installer --file ...           # local .exe/.msi; never executed or risk-accepted
+
+plan winget --id <winget-id>           # preview only; rejects already-installed packages
+plan file --artifact <inst-...>        # preview only; allowance for unsigned is per preview plan, not execution permission
+plan uninstall --app <id>              # preview only; exact snapshot targets
+get-plan --id <plan-id>
+audit [--limit N]
+```
+
+There is no `apply`, `plan cleanup`, or elevated worker command. `bcu-agent mcp` exposes the same read-only/preview operations as a local stdio MCP server with **9 tools**: `software_inventory`, `software_details`, `search_winget`, `inspect_installer`, `plan_winget_install`, `plan_file_install`, `plan_uninstall`, `get_plan`, `audit_tail`. It opens no network listener. Runtime data defaults to `%LOCALAPPDATA%\BCU-Agent` (inventory snapshot, preview plans, quarantine artifacts, logs, audit) and is not tracked by Git.
+
+### Safety status and current limits
+
+- Plans are preview documents only; they expire after 30 minutes and are never executed by this build. Protected/system components and entries without an uninstaller are rejected from an uninstall preview.
+- Installer inspection is HTTPS-only, quarantines `.exe`/`.msi`, checks SHA256 and Authenticode/catalog trust, validates **every redirect hop** for GitHub sources, and never executes. Unsigned risk acknowledgement exists only on a preview plan payload and never changes the artifact's trust state.
+- Winget plans are exact-id and absent-only. `winget.exe` is resolved only from the protected App Installer package directory and must have a valid Microsoft Authenticode signature (or an explicitly configured signed path); PATH and the current directory are never searched. The execution-side argument builder was removed; this build never calls `winget install`.
+- Real external installer download could not be validated on the current machine because the active accelerator proxy fails TLS handshakes to GitHub and vendor hosts (curl fails identically). This is reported as `DOWNLOAD_FAILED` (exit 6), not success.
+- The current implementation is Windows-focused (net8.0-windows, WinForms dependency inherited from UninstallTools).
+- Deferred: real installation, uninstallation, leftover cleanup, UAC, upgrades, portable/archive installation, interactive installer automation, and failed-action remediation. Do not misrepresent preview plans as those capabilities.
+
+### Experimental protected host (not production-ready)
+
+`source/BCU-agent.Host` is a separate `requireAdministrator` WinForms executable. Its host-owned state machine accepts only high-level intent, freshly discovers applications, builds an immutable in-memory proposal, asks in its own window, launches only host-constructed mechanisms, and verifies with fresh discovery. It does not consume preview plans, artifacts or user-writable snapshots.
+
+Implemented as an experimental, unit-tested slice: MSI uninstall and direct Inno/NSIS `.exe` uninstall confirmation/launch/verification; HTTPS `.msi/.exe` acquisition into administrator-protected staging, Authenticode/SHA256 checks, confirmation and install attribution; protected audit and single-instance lock. A standalone `FileQuarantineEngine` primitive now moves one captured ordinary file on the same volume to protected quarantine, writes a manifest, and restores it only when the original path is still absent and bytes match. It rejects hard-linked files (link count from the open handle must be one) as shared objects. It is **not wired into host UI or tied to uninstall candidates**. **Not yet implemented or verified:** candidate discovery using a host-owned immutable closure of the original live scanner inputs, cleanup UI/confirmation, directory/registry cleanup, host installer/provisioning, trusted production signing, real UAC or controlled VM validation. It is not exposed through the DSH MCP bundle. Do not run the build output as an executor or claim real software changes are delivered.
+
+Full read-only contract and errors: [`docs/agent-interface.md`](docs/agent-interface.md). Research and dated environment observations: [`docs/research-and-design.md`](docs/research-and-design.md). Protected execution threat model and gates: [`docs/protected-execution-design.md`](docs/protected-execution-design.md). Agent rules and user decisions: [`AGENTS.md`](AGENTS.md).
 ## Download
 You can get the latest version from the releases page. Alternatively you can download it from one of these hosts:
 - [Download from dAppCDN](https://dappcdn.com/download/utilities/bulk-crap-uninstaller)

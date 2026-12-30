@@ -1,0 +1,131 @@
+/*
+    Copyright (c) 2026 BCU-agent contributors
+    Apache License Version 2.0
+*/
+
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+namespace BCU_agent.Gui;
+
+public sealed record HostReadiness(bool Ready, string Reason, string? Signer);
+
+/// <summary>
+/// Pure GUI-side eligibility and argument construction for the separate protected host. The host
+/// revalidates itself and recomputes the actual action after UAC; this is not an authorization.
+/// </summary>
+public static class HostLaunchPolicy
+{
+    private static readonly Regex AppId = new("^app-[0-9a-f]{16}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Hash = new("^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedUninstall = new("^uninstall --app-id app-[0-9a-f]{16}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedInstall = new("^install --url \"[^\"\\r\\n]+\" --source (github|vendor)( --sha256 [0-9a-f]{64})?$", RegexOptions.CultureInvariant);
+    private static readonly Regex WingetPackageId = new("^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$", RegexOptions.CultureInvariant);
+    private static readonly Regex WingetVersion = new("^[0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
+    public static string ProtectedHostExecutable =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BCU Agent", "host", "bcu-agent-host.exe");
+
+    public static HostReadiness Inspect(bool exists, bool isReparsePoint, SignatureEvidence? signature)
+    {
+        if (!exists)
+            return new(false, "Protected host is not installed. Deploy and verify it before real actions; this GUI cannot install, uninstall or clean software directly.", null);
+        if (isReparsePoint)
+            return new(false, "Protected host path is a reparse point; refusing to offer execution.", null);
+        if (signature?.Status != "valid" || string.IsNullOrWhiteSpace(signature.SignerSubject))
+            return new(false, "Protected host signature is not valid. Execution stays disabled until the administrator-provisioned host has a trusted Authenticode signature.", signature?.SignerSubject);
+        return new(true, "Protected host is present at the administrator-protected path with valid Authenticode evidence. The host will request UAC and show its own confirmation and verification.", signature.SignerSubject);
+    }
+
+    public static HostReadiness InspectProduction()
+    {
+        var path = ProtectedHostExecutable;
+        var exists = File.Exists(path);
+        var reparse = exists && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        var signature = exists && !reparse ? new AuthenticodeVerifier().Inspect(path) : null;
+        return Inspect(exists, reparse, signature);
+    }
+
+    public static string BuildUninstallArguments(string appId)
+    {
+        if (!AppId.IsMatch(appId))
+            throw new ArgumentException("The selected inventory id is not a valid local app-id.", nameof(appId));
+        return "uninstall --app-id " + appId;
+    }
+
+    public static string BuildInstallArguments(Uri url, string sourceKind, string? expectedSha256)
+    {
+        if (!url.IsAbsoluteUri || url.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(url.Host) || !string.IsNullOrEmpty(url.UserInfo))
+            throw new ArgumentException("Only an absolute HTTPS URL without credentials may be sent to the host.", nameof(url));
+        if (sourceKind is not ("github" or "vendor"))
+            throw new ArgumentException("Source must be github or vendor.", nameof(sourceKind));
+        var args = "install --url " + Quote(url.AbsoluteUri) + " --source " + sourceKind;
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            if (!Hash.IsMatch(expectedSha256))
+                throw new ArgumentException("Expected SHA256 must be exactly 64 hexadecimal characters.", nameof(expectedSha256));
+            args += " --sha256 " + expectedSha256.ToLowerInvariant();
+        }
+        return args;
+    }
+
+    /// <summary>
+    /// Builds the only Winget execution intent the normal GUI may submit. The package id and exact
+    /// version come from a completed host-owned preview; this policy accepts no source/scope/args.
+    /// </summary>
+    public static bool TryBuildWingetInstallArguments(string? packageId, string? version, out string arguments)
+    {
+        arguments = string.Empty;
+        if (string.IsNullOrEmpty(packageId) || string.IsNullOrEmpty(version)
+            || !WingetPackageId.IsMatch(packageId) || !WingetVersion.IsMatch(version))
+            return false;
+        var candidate = "install-winget --id " + packageId + " --version " + version;
+        if (!CheckedWinget.IsMatch(candidate))
+            return false;
+        arguments = candidate;
+        return true;
+    }
+
+    public static string BuildWingetInstallArguments(string packageId, string version)
+    {
+        if (!TryBuildWingetInstallArguments(packageId, version, out var arguments))
+            throw new ArgumentException("Winget execution requires an exact validated package id and version, with no extra options.", nameof(packageId));
+        return arguments;
+    }
+
+    public static ProcessStartInfo CreateStartInfo(string checkedArguments)
+    {
+        if (string.IsNullOrWhiteSpace(checkedArguments)
+            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments)))
+            throw new ArgumentException("Only host high-level uninstall/install/Winget intents are permitted.", nameof(checkedArguments));
+        var host = ProtectedHostExecutable;
+        return new ProcessStartInfo
+        {
+            FileName = host,
+            Arguments = checkedArguments,
+            WorkingDirectory = Path.GetDirectoryName(host)!,
+            UseShellExecute = true,
+            Verb = "runas"
+        };
+    }
+
+    private static string Quote(string value)
+    {
+        var sb = new System.Text.StringBuilder("\"");
+        var backslashes = 0;
+        foreach (var c in value)
+        {
+            if (c == '\\') { backslashes++; continue; }
+            if (c == '"')
+            {
+                sb.Append('\\', backslashes * 2 + 1).Append('"');
+                backslashes = 0;
+                continue;
+            }
+            sb.Append('\\', backslashes).Append(c);
+            backslashes = 0;
+        }
+        sb.Append('\\', backslashes * 2).Append('"');
+        return sb.ToString();
+    }
+}

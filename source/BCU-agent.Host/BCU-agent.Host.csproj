@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<OutputType>WinExe</OutputType>
+		<RootNamespace>BCU_agent.Host</RootNamespace>
+		<AssemblyName>bcu-agent-host</AssemblyName>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<ApplicationManifest>host.manifest</ApplicationManifest>
+		<GenerateDocumentationFile>false</GenerateDocumentationFile>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\BCU-agent.Shared\BCU-agent.Shared.csproj" />
+	</ItemGroup>
+</Project>

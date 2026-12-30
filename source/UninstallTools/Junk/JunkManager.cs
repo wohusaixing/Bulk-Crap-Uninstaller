@@ -1,4 +1,4 @@
-﻿/*
+/*
     Copyright (c) 2017 Marcin Szeniak (https://github.com/Klocman/)
     Apache License Version 2.0
 */
@@ -118,6 +118,18 @@ namespace UninstallTools.Junk
         public static IEnumerable<IJunkResult> FindJunk(IEnumerable<ApplicationUninstallerEntry> targets,
             ICollection<ApplicationUninstallerEntry> allUninstallers, ListGenerationProgress.ListGenerationCallback progressCallback)
         {
+            return FindJunk(targets, allUninstallers, progressCallback, null);
+        }
+
+        /// <summary>
+        /// Same scan as <see cref="FindJunk(IEnumerable{ApplicationUninstallerEntry}, ICollection{ApplicationUninstallerEntry}, ListGenerationProgress.ListGenerationCallback)"/>,
+        /// but a non-null <paramref name="onError"/> replaces the interactive PremadeDialogs error handler.
+        /// The protected host uses this to collect scan failures instead of showing a modal dialog.
+        /// </summary>
+        public static IEnumerable<IJunkResult> FindJunk(IEnumerable<ApplicationUninstallerEntry> targets,
+            ICollection<ApplicationUninstallerEntry> allUninstallers, ListGenerationProgress.ListGenerationCallback progressCallback,
+            Action<SystemException> onError)
+        {
             progressCallback(new ListGenerationProgress(-1, 0, Localisation.Junk_Progress_Startup));
 
             var scanners = ReflectionTools.GetTypesImplementingBase<IJunkCreator>()
@@ -144,7 +156,13 @@ namespace UninstallTools.Junk
                     progressCallback(scannerProgress);
 
                     try { results.AddRange(junkCreator.FindJunk(target)); }
-                    catch (SystemException ex) { PremadeDialogs.GenericError(ex); }
+                    catch (SystemException ex)
+                    {
+                        if (onError != null)
+                            onError(ex);
+                        else
+                            PremadeDialogs.GenericError(ex);
+                    }
                 }
             }
 

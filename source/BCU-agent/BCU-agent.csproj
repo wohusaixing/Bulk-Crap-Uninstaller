@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<RootNamespace>BCU_agent</RootNamespace>
+		<AssemblyName>bcu-agent</AssemblyName>
+		<AssemblyTitle>Machine-readable agent interface for Bulk Crap Uninstaller</AssemblyTitle>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<ApplicationManifest>agent.manifest</ApplicationManifest>
+		<GenerateDocumentationFile>false</GenerateDocumentationFile>
+		<InvariantGlobalization>false</InvariantGlobalization>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\UninstallTools\UninstallTools.csproj" />
+		<ProjectReference Include="..\BCU-agent.Shared\BCU-agent.Shared.csproj" />
+	</ItemGroup>
+</Project>
