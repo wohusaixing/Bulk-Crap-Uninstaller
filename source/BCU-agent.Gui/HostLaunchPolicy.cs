@@ -22,7 +22,9 @@ public static class HostLaunchPolicy
     private static readonly Regex CheckedInstall = new("^install --url \"[^\"\\r\\n]+\" --source (github|vendor)( --sha256 [0-9a-f]{64})?$", RegexOptions.CultureInvariant);
     private static readonly Regex WingetPackageId = new("^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$", RegexOptions.CultureInvariant);
     private static readonly Regex WingetVersion = new("^[0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
-    private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
+    private static readonly Regex WingetSource = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}( --source [A-Za-z0-9][A-Za-z0-9._-]{0,63})?$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedWingetUninstall = new("^uninstall-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --source [A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedAudit = new("^host-audit --limit (?:[1-9][0-9]{0,2})$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedListBackups = new("^list-backups$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedRestoreBackup = new("^restore-backup --id [0-9a-f]{32}$", RegexOptions.CultureInvariant);
@@ -74,16 +76,23 @@ public static class HostLaunchPolicy
     }
 
     /// <summary>
-    /// Builds the only Winget execution intent the normal GUI may submit. The package id and exact
-    /// version come from a completed host-owned preview; this policy accepts no source/scope/args.
+    /// Builds the only Winget install intent the normal GUI may submit. The package id and exact
+    /// version come from a completed preview; an optional registered source name is also checked.
+    /// No scope/architecture/installer-index/silent/force/arbitrary arguments are permitted.
     /// </summary>
-    public static bool TryBuildWingetInstallArguments(string? packageId, string? version, out string arguments)
+    public static bool TryBuildWingetInstallArguments(string? packageId, string? version, out string arguments) =>
+        TryBuildWingetInstallArguments(packageId, version, "winget", out arguments);
+
+    public static bool TryBuildWingetInstallArguments(string? packageId, string? version, string? source, out string arguments)
     {
         arguments = string.Empty;
         if (string.IsNullOrEmpty(packageId) || string.IsNullOrEmpty(version)
-            || !WingetPackageId.IsMatch(packageId) || !WingetVersion.IsMatch(version))
+            || string.IsNullOrEmpty(source)
+            || !WingetPackageId.IsMatch(packageId) || !WingetVersion.IsMatch(version) || !WingetSource.IsMatch(source))
             return false;
         var candidate = "install-winget --id " + packageId + " --version " + version;
+        if (!source.Equals("winget", StringComparison.OrdinalIgnoreCase))
+            candidate += " --source " + source;
         if (!CheckedWinget.IsMatch(candidate))
             return false;
         arguments = candidate;
@@ -94,6 +103,34 @@ public static class HostLaunchPolicy
     {
         if (!TryBuildWingetInstallArguments(packageId, version, out var arguments))
             throw new ArgumentException("Winget execution requires an exact validated package id and version, with no extra options.", nameof(packageId));
+        return arguments;
+    }
+
+    public static string BuildWingetInstallArguments(string packageId, string version, string source)
+    {
+        if (!TryBuildWingetInstallArguments(packageId, version, source, out var arguments))
+            throw new ArgumentException("Winget install requires a validated exact package id, version and registered source name, with no extra options.", nameof(packageId));
+        return arguments;
+    }
+
+    /// <summary>Builds the exact installed-package Winget uninstall intent; the host resolves and pins installed version.</summary>
+    public static bool TryBuildWingetUninstallArguments(string? packageId, string? source, out string arguments)
+    {
+        arguments = string.Empty;
+        if (string.IsNullOrEmpty(packageId) || string.IsNullOrEmpty(source)
+            || !WingetPackageId.IsMatch(packageId) || !WingetSource.IsMatch(source))
+            return false;
+        var candidate = "uninstall-winget --id " + packageId + " --source " + source;
+        if (!CheckedWingetUninstall.IsMatch(candidate))
+            return false;
+        arguments = candidate;
+        return true;
+    }
+
+    public static string BuildWingetUninstallArguments(string packageId, string source)
+    {
+        if (!TryBuildWingetUninstallArguments(packageId, source, out var arguments))
+            throw new ArgumentException("Winget uninstall requires a validated exact package id and registered source name, with no extra options.", nameof(packageId));
         return arguments;
     }
 
@@ -130,7 +167,7 @@ public static class HostLaunchPolicy
                                 && parsed is >= 1 and <= 500;
         }
         if (string.IsNullOrWhiteSpace(checkedArguments)
-            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments)
+            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments) || CheckedWingetUninstall.IsMatch(checkedArguments)
                 || checkedAuditLimit || CheckedListBackups.IsMatch(checkedArguments) || CheckedRestoreBackup.IsMatch(checkedArguments)))
             throw new ArgumentException("Only host high-level uninstall/install/Winget/audit/backup intents are permitted.", nameof(checkedArguments));
         var host = ProtectedHostExecutable;

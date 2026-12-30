@@ -31,6 +31,9 @@ public sealed class MainForm : Form
     private readonly Button _wingetSearch = new();
     private readonly Button _wingetPreview = new();
     private readonly Button _runWinget = new();
+    private readonly Button _wingetUninstall = new();
+    private readonly Button _wingetLoadSources = new();
+    private readonly ComboBox _wingetSource = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox _url = new();
     private readonly TextBox _expectedSha = new();
     private readonly ComboBox _sourceKind = new();
@@ -54,6 +57,7 @@ public sealed class MainForm : Form
     private Uri? _inspectedUri;
     private string? _wingetPreviewId;
     private string? _wingetPreviewVersion;
+    private string? _wingetPreviewSource;
     private HostReadiness _host = new(false, "Checking protected host…", null);
     private DateTimeOffset? _hostRequestedAt;
     private bool _busy;
@@ -82,7 +86,7 @@ public sealed class MainForm : Form
         Controls.Add(bottom);
         _resultTimer.Tick += (_, _) => { RefreshHostResultView(); RefreshReviewViews(); };
         FormClosed += (_, _) => _resultTimer.Stop();
-        Shown += async (_, _) => { RefreshHostReadiness(); RefreshReviewViews(); _resultTimer.Start(); await LoadInventoryAsync(false); };
+        Shown += async (_, _) => { RefreshHostReadiness(); RefreshReviewViews(); _resultTimer.Start(); await LoadInventoryAsync(false); await LoadWingetSourcesAsync(); };
     }
 
     private TabPage BuildInstalledTab()
@@ -132,7 +136,7 @@ public sealed class MainForm : Form
     private TabPage BuildWingetTab()
     {
         var page = new TabPage("Winget discovery & preview");
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 148, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
         var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         row1.Controls.Add(new Label { Text = "Search packages:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
         _wingetQuery.Width = 380;
@@ -143,6 +147,26 @@ public sealed class MainForm : Form
         _wingetSearch.Click += async (_, _) => await WingetSearchAsync();
         row1.Controls.Add(_wingetSearch);
         top.Controls.Add(row1);
+
+        var rowSource = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        rowSource.Controls.Add(new Label { Text = "Registered source:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _wingetSource.Width = 190;
+        _wingetSource.SelectedIndexChanged += (_, _) =>
+        {
+            // A preview/install intent belongs to the source shown at preview time.
+            _wingetPreviewId = null;
+            _wingetPreviewVersion = null;
+            _wingetPreviewSource = null;
+            UpdateButtons();
+        };
+        rowSource.Controls.Add(_wingetSource);
+        _wingetLoadSources.Text = "Reload registered sources (read-only)";
+        _wingetLoadSources.AutoSize = true;
+        _wingetLoadSources.Click += async (_, _) => await LoadWingetSourcesAsync();
+        rowSource.Controls.Add(_wingetLoadSources);
+        rowSource.Controls.Add(new Label { Text = "Any registered source is allowed; custom/third-party sources are shown with risk and confirmed in the host.", AutoSize = true, Padding = new Padding(8, 8, 0, 0) });
+        top.Controls.Add(rowSource);
+
         var row2 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         row2.Controls.Add(new Label { Text = "Exact package id:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
         _wingetId.Width = 380;
@@ -153,6 +177,7 @@ public sealed class MainForm : Form
             // requested id invalidates it; the user must review a new preview before any launch.
             _wingetPreviewId = null;
             _wingetPreviewVersion = null;
+            _wingetPreviewSource = null;
             UpdateButtons();
         };
         row2.Controls.Add(_wingetId);
@@ -164,6 +189,10 @@ public sealed class MainForm : Form
         _runWinget.AutoSize = true;
         _runWinget.Click += (_, _) => LaunchWinget();
         row2.Controls.Add(_runWinget);
+        _wingetUninstall.Text = "Start protected Winget uninstall…";
+        _wingetUninstall.AutoSize = true;
+        _wingetUninstall.Click += (_, _) => LaunchWingetUninstall();
+        row2.Controls.Add(_wingetUninstall);
         top.Controls.Add(row2);
         _wingetOutput.Dock = DockStyle.Fill;
         _wingetOutput.Multiline = true;
@@ -172,7 +201,7 @@ public sealed class MainForm : Form
         _wingetOutput.WordWrap = false;
         _wingetOutput.BackColor = Color.White;
         _wingetOutput.Font = new Font("Consolas", 9.5f);
-        _wingetOutput.Text = "Winget discovery and preview are read-only and use the shared core. When a preview identifies an exact package id and version, and a valid signed protected host is deployed, the execution button only submits install-winget --id <id> --version <version> through UAC. The host re-discovers the manifest and asks for its own confirmation. This GUI never calls winget install.\r\n";
+        _wingetOutput.Text = "Winget discovery and preview are read-only and use the shared core. Select any registered source for search/preview; custom sources, multiple installers and missing hashes are displayed as risks rather than rejected. Installed package uninstall is an exact-id/source host action that resolves the installed version itself. When a valid signed protected host is deployed, buttons only submit checked high-level intents through UAC; this GUI never calls winget install/uninstall or deletes software.\r\n";
         page.Controls.Add(_wingetOutput);
         page.Controls.Add(top);
         return page;
@@ -483,6 +512,47 @@ public sealed class MainForm : Form
         finally { SetBusy(false); }
     }
 
+    private string CurrentWingetSource() => _wingetSource.SelectedItem?.ToString() ?? "winget";
+
+    private async Task LoadWingetSourcesAsync()
+    {
+        if (_busy || _runtime == null) return;
+        SetBusy(true);
+        try
+        {
+            var output = await _runtime.Winget.ListSourcesAsync();
+            var names = output.ExitCode == 0 ? WingetSourceListParser.ParseNames(output.Combined) : Array.Empty<string>();
+            var previous = _wingetSource.SelectedItem?.ToString();
+            _wingetSource.BeginUpdate();
+            try
+            {
+                _wingetSource.Items.Clear();
+                foreach (var name in names) _wingetSource.Items.Add(name);
+                if (_wingetSource.Items.Count == 0) _wingetSource.Items.Add("winget");
+                var target = previous != null && names.Contains(previous, StringComparer.OrdinalIgnoreCase) ? previous : names.FirstOrDefault(x => x.Equals("winget", StringComparison.OrdinalIgnoreCase)) ?? names.FirstOrDefault() ?? "winget";
+                _wingetSource.SelectedItem = _wingetSource.Items.Cast<string>().First(x => x.Equals(target, StringComparison.OrdinalIgnoreCase));
+            }
+            finally { _wingetSource.EndUpdate(); }
+            _wingetPreviewId = null; _wingetPreviewVersion = null; _wingetPreviewSource = null;
+            if (output.ExitCode != 0 || names.Count == 0)
+            {
+                _wingetOutput.Text = "Registered Winget sources could not be loaded (read-only source list failed or returned none). Only the default 'winget' label is shown; no search/preview of other sources is available.\r\n\r\n" + Clip(output.Combined, 12000);
+                _status.Text = "Winget source list unavailable; no changes made.";
+            }
+            else
+            {
+                _status.Text = $"Loaded {names.Count} registered Winget source(s) (read-only). Source metadata is shown in previews; custom sources are user-confirmed risks.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_wingetSource.Items.Count == 0) _wingetSource.Items.Add("winget");
+            _wingetSource.SelectedIndex = 0;
+            _status.Text = "Winget source list unavailable: " + ex.Message;
+        }
+        finally { SetBusy(false); }
+    }
+
     private async Task WingetSearchAsync()
     {
         if (_busy || _runtime == null) return;
@@ -490,8 +560,9 @@ public sealed class MainForm : Form
         _wingetOutput.Text = "Searching Winget (read-only)…";
         try
         {
-            var output = await _runtime.Winget.SearchAsync(_wingetQuery.Text);
-            _wingetOutput.Text = $"READ-ONLY Winget search | exit={output.ExitCode}\r\n\r\n{Clip(output.Combined, 200000)}\r\n\r\nRaw output is evidence, not parsed installed state.";
+            var source = CurrentWingetSource();
+            var output = await _runtime.Winget.SearchAsync(_wingetQuery.Text, source);
+            _wingetOutput.Text = $"READ-ONLY Winget search | source={source} | exit={output.ExitCode}\r\n\r\n{Clip(output.Combined, 200000)}\r\n\r\nRaw output is evidence, not parsed installed state.";
             _status.Text = "Winget search finished (read-only).";
         }
         catch (Exception ex) { _wingetOutput.Text = "Winget search unavailable: " + ex.Message; }
@@ -503,24 +574,41 @@ public sealed class MainForm : Form
         if (_busy || _runtime == null) return;
         _wingetPreviewId = null;
         _wingetPreviewVersion = null;
+        _wingetPreviewSource = null;
+        var source = CurrentWingetSource();
         SetBusy(true);
-        _wingetOutput.Text = "Preparing Winget install preview (no changes)…";
+        _wingetOutput.Text = $"Preparing Winget install preview from registered source '{source}' (no changes)…";
         try
         {
-            var plan = await _runtime.Plans.CreateWingetInstallPlanAsync(_wingetId.Text.Trim(), "winget", null, null, false);
+            var plan = await _runtime.Plans.CreateWingetInstallPlanAsync(_wingetId.Text.Trim(), source, null, null, false);
             var payload = System.Text.Json.JsonSerializer.Deserialize<WingetInstallPayload>(plan.Payload, JsonDefaults.Options);
             var exactVersion = payload?.Version ?? payload?.DisplayVersion;
             if (plan.Kind == PlanKinds.WingetInstall && payload != null
-                && HostLaunchPolicy.TryBuildWingetInstallArguments(payload.PackageId, exactVersion, out _))
+                && HostLaunchPolicy.TryBuildWingetInstallArguments(payload.PackageId, exactVersion, source, out _))
             {
+                string? structured = null;
+                try
+                {
+                    var show = await _runtime.Winget.ShowExactAsync(payload.PackageId, source, exactVersion!);
+                    var sourceOutput = await _runtime.Winget.GetSourceAsync(source);
+                    if (show.ExitCode == 0 && WingetShowParser.TryParse(show.StdOut, payload.PackageId, exactVersion!, out var evidence, out _) && evidence != null)
+                    {
+                        var sourceInfo = sourceOutput.ExitCode == 0 ? WingetSourceParser.Parse(sourceOutput.StdOut, source) : null;
+                        structured = FormatWingetEvidence(source, sourceInfo, evidence);
+                    }
+                }
+                catch (Exception) { }
                 _wingetPreviewId = payload.PackageId;
                 _wingetPreviewVersion = exactVersion;
-                _wingetOutput.Text = FormatPlan(plan) + "\r\n\r\nExact package id/version available for protected execution. Nothing has been executed. The start button requires a deployed, validly signed host and submits only the checked high-level intent through UAC; the host rechecks the official source, version and hash before its own confirmation.";
+                _wingetPreviewSource = source;
+                _wingetOutput.Text = FormatPlan(plan)
+                    + "\r\n\r\n" + (structured ?? "Structured manifest/source evidence unavailable; raw preview lines above are the only evidence. Execution is allowed after host revalidation, but risks may be less visible here.")
+                    + "\r\n\r\nExact package id/version/source available for protected execution. Nothing has been executed. The start button requires a deployed, validly signed host and submits only the checked high-level intent through UAC; the host re-fetches source/manifest evidence and asks for its own confirmation.";
                 _status.Text = "Winget preview created with exact evidence. Nothing was started.";
             }
             else
             {
-                _wingetOutput.Text = FormatPlan(plan) + "\r\n\r\nPreview only. Protected execution stays disabled because the preview does not identify a valid exact package id and version.";
+                _wingetOutput.Text = FormatPlan(plan) + "\r\n\r\nPreview only. Protected install stays disabled because the preview does not identify a valid exact package id/version/source. Uninstall of an already installed exact package can still be requested below; the host will confirm and verify it.";
                 _status.Text = "Winget preview created without an exact executable pin. Nothing was started.";
             }
         }
@@ -581,11 +669,22 @@ public sealed class MainForm : Form
 
     private void LaunchWinget()
     {
-        if (_busy || !_host.Ready || _wingetPreviewId == null || _wingetPreviewVersion == null) return;
+        if (_busy || !_host.Ready || _wingetPreviewId == null || _wingetPreviewVersion == null || _wingetPreviewSource == null) return;
         try
         {
-            var args = HostLaunchPolicy.BuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion);
+            var args = HostLaunchPolicy.BuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion, _wingetPreviewSource);
             LaunchCheckedHost(args, "Winget install");
+        }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
+    private void LaunchWingetUninstall()
+    {
+        if (_busy || !_host.Ready) return;
+        try
+        {
+            var args = HostLaunchPolicy.BuildWingetUninstallArguments(_wingetId.Text.Trim(), CurrentWingetSource());
+            LaunchCheckedHost(args, "Winget uninstall");
         }
         catch (Exception ex) { ShowLaunchError(ex); }
     }
@@ -628,14 +727,22 @@ public sealed class MainForm : Form
         var canHostInstall = !_busy && _host.Ready && _inspected != null && _inspectedUri != null
             && _inspected.SignatureStatus == "valid" && _inspected.SourceKind is "github" or "vendor";
         _runInstall.Enabled = canHostInstall;
-        var canHostWinget = !_busy && _host.Ready && _wingetPreviewId != null && _wingetPreviewVersion != null
-            && HostLaunchPolicy.TryBuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion, out _);
+        var canHostWinget = !_busy && _host.Ready && _wingetPreviewId != null && _wingetPreviewVersion != null && _wingetPreviewSource != null
+            && HostLaunchPolicy.TryBuildWingetInstallArguments(_wingetPreviewId, _wingetPreviewVersion, _wingetPreviewSource, out _);
         _runWinget.Enabled = canHostWinget;
+        var canHostWingetUninstall = !_busy && _host.Ready
+            && HostLaunchPolicy.TryBuildWingetUninstallArguments(_wingetId.Text.Trim(), CurrentWingetSource(), out _);
+        _wingetUninstall.Enabled = canHostWingetUninstall;
+        _wingetSource.Enabled = !_busy;
+        _wingetLoadSources.Enabled = !_busy;
         _runUninstall.Text = _host.Ready ? "Start protected uninstall…" : "Protected host not deployed";
         _runInstall.Text = _host.Ready ? "Start protected install…" : "Protected host not deployed";
         _runWinget.Text = !_host.Ready
             ? "Protected host not deployed"
             : canHostWinget ? "Start protected Winget install…" : "Preview exact Winget version first";
+        _wingetUninstall.Text = !_host.Ready
+            ? "Protected host not deployed"
+            : canHostWingetUninstall ? "Start protected Winget uninstall…" : "Enter exact Winget id for uninstall";
         var canReview = !_busy && _host.Ready;
         _exportAudit.Enabled = canReview;
         _listBackups.Enabled = canReview;
@@ -689,6 +796,41 @@ public sealed class MainForm : Form
         $"Trust decision : {a.TrustDecision}",
         "Trust reasons  :", string.Join(Environment.NewLine, a.TrustReasons.Select(x => "  - " + x))
     });
+
+    private static string FormatWingetEvidence(string requestedSource, WingetSourceInfo? source, WingetPackageEvidence evidence)
+    {
+        var lines = new List<string>
+        {
+            "STRUCTURED WINGET EVIDENCE — READ-ONLY, NOT EXECUTION",
+            $"Requested registered source: {requestedSource}",
+            $"Package: {evidence.Name} [{evidence.Id}]  version {evidence.Version}",
+            $"Publisher: {evidence.Publisher}",
+            "Manifest installer entries: " + evidence.Installers.Count
+        };
+        if (source == null)
+            lines.Add("Source metadata: unavailable (source listing failed); the host must re-check before its own confirmation.");
+        else
+        {
+            lines.Add($"Source metadata reported by Winget: name={source.Name}; type={source.Type}; argument={source.Argument}");
+            lines.Add("Source data/identifier: " + (source.Data ?? "(none)") + " / " + (source.Identifier ?? "(none)"));
+            lines.Add("Source trust metadata: " + (source.TrustLevel ?? "(none reported)") + (source.IsOfficialMicrosoftStable ? " — matches official Microsoft stable metadata" : " — NOT independently verified; custom/third-party source risk"));
+        }
+        for (var i = 0; i < evidence.Installers.Count; i++)
+        {
+            var item = evidence.Installers[i];
+            lines.Add($"  Installer #{i + 1}: type={item.Type}; arch={item.Architecture ?? "unspecified"}; scope={item.Scope ?? "unspecified"}; locale={item.Locale ?? "unspecified"}");
+            lines.Add("    URL: " + item.Url);
+            lines.Add("    SHA256: " + (item.Sha256 ?? "NONE — no manifest hash; integrity depends on source/TLS/Winget trust policy"));
+        }
+        if (!evidence.Installers.Any(x => x.Sha256 == null) && evidence.Installers.Count > 0)
+            lines.Add("Hashes: manifest-supplied values displayed; GUI does not download or independently verify the installer.");
+        else
+            lines.Add("RISK: one or more installers have no manifest SHA256; this is shown for the user's informed decision and is not a blanket refusal.");
+        if (evidence.Installers.Count > 1)
+            lines.Add("RISK: multiple installers exist; Winget chooses its platform default. The host does not pass installer-index/architecture/scope; actual chosen installer may differ.");
+        lines.Add("The protected host re-fetches source/manifest evidence before its own confirmation and revalidates before execution.");
+        return string.Join(Environment.NewLine, lines);
+    }
 
     private static string Clip(string text, int max) => text.Length <= max ? text : text[..max] + "\r\n… truncated for display …";
     private static string? EmptyToNull(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();

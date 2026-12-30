@@ -5,188 +5,17 @@
 
 using System.Text.RegularExpressions;
 using BCU_agent;
+using BCU_agent.Shared;
 
 namespace BCU_agent.Host;
 
-public sealed record WingetSourceInfo(
-    string Name,
-    string Type,
-    string Argument,
-    string? Data,
-    string? Identifier,
-    string? TrustLevel,
-    bool IsOfficialMicrosoftStable);
-
-public sealed record WingetInstallerEvidence(
-    string Type,
-    string Url,
-    string? Sha256,
-    string? Architecture,
-    string? Scope,
-    string? Locale);
-
-public sealed record WingetPackageEvidence(
-    string Id,
-    string Name,
-    string Version,
-    string Publisher,
-    IReadOnlyList<WingetInstallerEvidence> Installers);
-
-/// <summary>OS boundary used by the host state machine; fake implementations are test-only.</summary>
+/// <summary>OS boundary used by the host Winget install state machine; fake implementations are test-only.</summary>
 public interface IWingetHostGateway
 {
     Task<WingetSourceInfo> GetSourceAsync(string source, CancellationToken cancellationToken);
     Task<WingetPackageEvidence> ShowExactAsync(string packageId, string source, string version, CancellationToken cancellationToken);
     Task<bool> IsInstalledAsync(string packageId, string source, CancellationToken cancellationToken);
     Task<ChildProcessResult> InstallAsync(string packageId, string source, string version, CancellationToken cancellationToken);
-}
-
-/// <summary>Strict parser for Winget's --output-locale en-US show output.</summary>
-public static class WingetShowParser
-{
-    private static readonly Regex Header = new("^Found\\s+.+?\\s+\\[([^\\]]+)\\]\\s*$", RegexOptions.CultureInvariant);
-    private static readonly Regex Hash = new("^[0-9A-Fa-f]{64}$", RegexOptions.CultureInvariant);
-
-    public static bool TryParse(string output, string expectedId, string expectedVersion, out WingetPackageEvidence? evidence, out string reason)
-    {
-        evidence = null;
-        reason = string.Empty;
-        var lines = (output ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        string? foundId = null;
-        string? name = null;
-        string? version = null;
-        string? publisher = null;
-        var blocks = new List<Dictionary<string, string>>();
-        Dictionary<string, string>? current = null;
-        foreach (var raw in lines)
-        {
-            var line = raw.TrimEnd();
-            if (string.IsNullOrWhiteSpace(line))
-                continue;
-            var header = Header.Match(line);
-            if (header.Success)
-            {
-                current = null;
-                foundId ??= header.Groups[1].Value.Trim();
-                if (name == null && line.StartsWith("Found ", StringComparison.Ordinal))
-                {
-                    var bracket = line.LastIndexOf(" [", StringComparison.Ordinal);
-                    if (bracket > 6) name = line[6..bracket].Trim();
-                }
-                continue;
-            }
-            if (!char.IsWhiteSpace(line[0]))
-            {
-                if (line.Equals("Installer:", StringComparison.OrdinalIgnoreCase))
-                {
-                    current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    blocks.Add(current);
-                    continue;
-                }
-                current = null;
-                var colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                var key = line[..colon].Trim();
-                var value = line[(colon + 1)..].Trim();
-                if (key.Equals("Version", StringComparison.OrdinalIgnoreCase) && version == null) version = value;
-                else if (key.Equals("Publisher", StringComparison.OrdinalIgnoreCase) && publisher == null) publisher = value;
-                continue;
-            }
-            if (current != null)
-            {
-                var trimmed = line.Trim();
-                var colon = trimmed.IndexOf(':');
-                if (colon > 0)
-                    current[trimmed[..colon].Trim()] = trimmed[(colon + 1)..].Trim();
-            }
-        }
-        if (foundId == null || !foundId.Equals(expectedId, StringComparison.OrdinalIgnoreCase))
-        {
-            reason = "Winget show did not resolve the exact requested package id.";
-            return false;
-        }
-        if (string.IsNullOrWhiteSpace(version) || !version.Equals(expectedVersion, StringComparison.OrdinalIgnoreCase))
-        {
-            reason = "Winget show did not return the exact requested version.";
-            return false;
-        }
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(publisher))
-        {
-            reason = "Winget show is missing package name or publisher.";
-            return false;
-        }
-        if (blocks.Count == 0)
-        {
-            reason = "Winget show did not expose any installer entries to display.";
-            return false;
-        }
-        var installers = new List<WingetInstallerEvidence>();
-        for (var i = 0; i < blocks.Count; i++)
-        {
-            var b = blocks[i];
-            b.TryGetValue("Installer Type", out var type);
-            b.TryGetValue("Installer Url", out var url);
-            b.TryGetValue("Installer SHA256", out var sha);
-            b.TryGetValue("Installer Architecture", out var arch);
-            b.TryGetValue("Installer Scope", out var scope);
-            b.TryGetValue("Installer Locale", out var locale);
-            if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(url))
-            {
-                reason = $"Installer entry {i + 1} is missing its type or URL.";
-                return false;
-            }
-            if (!string.IsNullOrWhiteSpace(sha) && !Hash.IsMatch(sha.Trim()))
-            {
-                reason = $"Installer entry {i + 1} has malformed SHA256 metadata.";
-                return false;
-            }
-            installers.Add(new WingetInstallerEvidence(type.Trim(), url.Trim(), string.IsNullOrWhiteSpace(sha) ? null : sha.Trim().ToLowerInvariant(),
-                string.IsNullOrWhiteSpace(arch) ? null : arch.Trim(), string.IsNullOrWhiteSpace(scope) ? null : scope.Trim(), string.IsNullOrWhiteSpace(locale) ? null : locale.Trim()));
-        }
-        evidence = new WingetPackageEvidence(foundId, name, version, publisher, installers);
-        return true;
-    }
-}
-
-/// <summary>Parses the field/value table emitted by winget source list for any registered source.</summary>
-public static class WingetSourceParser
-{
-    private static readonly string[] Keys = { "Trust Level", "Identifier", "Argument", "Priority", "Updated", "Explicit", "Type", "Name", "Data" };
-
-    public static WingetSourceInfo? Parse(string output, string expectedName)
-    {
-        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var raw in (output ?? string.Empty).Split('\n'))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith('-')) continue;
-            foreach (var key in Keys)
-            {
-                if (line.StartsWith(key + " ", StringComparison.OrdinalIgnoreCase))
-                {
-                    fields[key] = line[(key.Length + 1)..].Trim();
-                    break;
-                }
-            }
-        }
-        if (!fields.TryGetValue("Name", out var name) || !name.Equals(expectedName, StringComparison.OrdinalIgnoreCase)
-            || !fields.TryGetValue("Type", out var type) || string.IsNullOrWhiteSpace(type)
-            || !fields.TryGetValue("Argument", out var argument) || string.IsNullOrWhiteSpace(argument))
-            return null;
-        fields.TryGetValue("Data", out var data);
-        fields.TryGetValue("Identifier", out var identifier);
-        fields.TryGetValue("Trust Level", out var trust);
-        var official = name.Equals("winget", StringComparison.OrdinalIgnoreCase)
-                       && type.Equals("Microsoft.PreIndexed.Package", StringComparison.Ordinal)
-                       && argument.Equals("https://cdn.winget.microsoft.com/cache", StringComparison.OrdinalIgnoreCase)
-                       && string.Equals(data, "Microsoft.Winget.Source_8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase)
-                       && string.Equals(identifier, "Microsoft.Winget.Source_8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase)
-                       && trust?.Contains("Trusted", StringComparison.OrdinalIgnoreCase) == true
-                       && trust?.Contains("StoreOrigin", StringComparison.OrdinalIgnoreCase) == true;
-        return new WingetSourceInfo(name, type, argument, NullIfBlank(data), NullIfBlank(identifier), NullIfBlank(trust), official);
-    }
-
-    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
 
 /// <summary>
@@ -197,7 +26,7 @@ public static class WingetSourceParser
 /// pins the exact version/evidence around confirmation, and relies on Microsoft-signed Winget and
 /// the selected source for acquisition.
 /// </summary>
-public sealed class WingetCliGateway : IWingetHostGateway
+public sealed class WingetCliGateway : IWingetHostGateway, IWingetUninstallGateway
 {
     private const int NoInstalledPackageExit = -1978335212;
     private readonly IProcessRunner _runner;
@@ -267,6 +96,40 @@ public sealed class WingetCliGateway : IWingetHostGateway
         catch (AgentException ex) when (ex.Code == "PROCESS_TIMEOUT")
         {
             return new ChildProcessResult(null, true, "Winget did not finish within the host wait limit.");
+        }
+    }
+
+    public async Task<string?> GetInstalledVersionAsync(string packageId, string source, CancellationToken cancellationToken)
+    {
+        WingetService.ValidatePackageId(packageId);
+        WingetService.ValidateSource(source);
+        var args = new[] { "list", "--id", packageId, "--exact", "--source", source,
+            "--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US" };
+        var output = await RunAsync(args, TimeSpan.FromSeconds(90), cancellationToken).ConfigureAwait(false);
+        if (output.ExitCode == NoInstalledPackageExit || output.StdOut.Contains("No installed package found", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (output.ExitCode != 0)
+            throw new HostSecurityException("WINGET_STATE_UNAVAILABLE", "Winget could not determine the installed version for the package.");
+        if (!WingetInstalledListParser.TryParseVersion(output.StdOut, packageId, out var installed, out var reason))
+            throw new HostSecurityException("WINGET_STATE_UNREADABLE", reason);
+        return installed;
+    }
+
+    public async Task<ChildProcessResult> UninstallAsync(string packageId, string source, string installedVersion, CancellationToken cancellationToken)
+    {
+        WingetService.ValidatePackageId(packageId);
+        WingetService.ValidateSource(source);
+        WingetService.ValidateVersion(installedVersion);
+        var args = new[] { "uninstall", "--id", packageId, "--exact", "--source", source, "--version", installedVersion,
+            "--accept-source-agreements", "--disable-interactivity" };
+        try
+        {
+            var output = await RunAsync(args, TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
+            return new ChildProcessResult(output.ExitCode, false, "Observed Winget exit code " + output.ExitCode + ".");
+        }
+        catch (AgentException ex) when (ex.Code == "PROCESS_TIMEOUT")
+        {
+            return new ChildProcessResult(null, true, "Winget uninstall did not finish within the host wait limit.");
         }
     }
 
@@ -472,12 +335,12 @@ public sealed class WingetInstallHost
         });
     }
 
-    private static bool SameSource(WingetSourceInfo a, WingetSourceInfo b) =>
+    internal static bool SameSource(WingetSourceInfo a, WingetSourceInfo b) =>
         string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase) && string.Equals(a.Type, b.Type, StringComparison.Ordinal)
         && string.Equals(a.Argument, b.Argument, StringComparison.Ordinal) && string.Equals(a.Data, b.Data, StringComparison.OrdinalIgnoreCase)
         && string.Equals(a.Identifier, b.Identifier, StringComparison.OrdinalIgnoreCase) && string.Equals(a.TrustLevel, b.TrustLevel, StringComparison.OrdinalIgnoreCase);
 
-    private static bool SameEvidence(WingetPackageEvidence a, WingetPackageEvidence b) =>
+    internal static bool SameEvidence(WingetPackageEvidence a, WingetPackageEvidence b) =>
         string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(a.Version, b.Version, StringComparison.OrdinalIgnoreCase)
         && string.Equals(a.Name, b.Name, StringComparison.Ordinal) && string.Equals(a.Publisher, b.Publisher, StringComparison.Ordinal)
         && a.Installers.Count == b.Installers.Count
@@ -488,14 +351,14 @@ public sealed class WingetInstallHost
             && string.Equals(x.Scope, y.Scope, StringComparison.OrdinalIgnoreCase)
             && string.Equals(x.Locale, y.Locale, StringComparison.OrdinalIgnoreCase)).All(x => x);
 
-    private static string EvidenceDigest(WingetSourceInfo source, WingetPackageEvidence e)
+    internal static string EvidenceDigest(WingetSourceInfo source, WingetPackageEvidence e)
     {
         var installers = string.Join("\n", e.Installers.Select(i => $"{i.Type}|{i.Url}|{i.Architecture}|{i.Scope}|{i.Locale}|{i.Sha256 ?? "NO_HASH"}"));
         return string.Join("\n", "source", source.Name, source.Type, source.Argument, source.Data ?? "", source.Identifier ?? "", source.TrustLevel ?? "",
             "package", e.Id, e.Name, e.Version, e.Publisher, installers);
     }
 
-    private static bool MatchesPackage(UninstallTools.ApplicationUninstallerEntry candidate, WingetPackageEvidence evidence)
+    internal static bool MatchesPackage(UninstallTools.ApplicationUninstallerEntry candidate, WingetPackageEvidence evidence)
     {
         if (!string.Equals(candidate.DisplayVersion?.Trim(), evidence.Version.Trim(), StringComparison.OrdinalIgnoreCase))
             return false;
@@ -509,7 +372,7 @@ public sealed class WingetInstallHost
                || name.Contains(display, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IReadOnlyList<HostFact> WingetFacts(WingetSourceInfo s, WingetPackageEvidence e)
+    internal static IReadOnlyList<HostFact> WingetFacts(WingetSourceInfo s, WingetPackageEvidence e)
     {
         var facts = new List<HostFact>
         {
@@ -535,7 +398,7 @@ public sealed class WingetInstallHost
         return facts;
     }
 
-    private static string Digest(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+    internal static string Digest(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 
     private static HostReport Report(HostFinalStatus status, string summary, int? exitCode = null, IReadOnlyList<HostFact>? facts = null, IReadOnlyList<string>? notes = null) =>
         new() { Kind = HostActionKind.InstallWinget, Status = status, Summary = summary, ProcessExitCode = exitCode, Facts = facts ?? Array.Empty<HostFact>(), Notes = notes ?? Array.Empty<string>() };

@@ -47,6 +47,22 @@ public sealed class WingetService
         return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(90), cancellationToken: cancellationToken);
     }
 
+    public Task<ProcessOutput> ShowExactAsync(string packageId, string source, string version, CancellationToken cancellationToken = default)
+    {
+        ValidatePackageId(packageId);
+        ValidateSource(source);
+        ValidateVersion(version);
+        var args = new List<string> { "show", "--id", packageId, "--exact", "--source", source, "--version", version, "--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US" };
+        return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(90), cancellationToken: cancellationToken);
+    }
+
+    public Task<ProcessOutput> GetSourceAsync(string source, CancellationToken cancellationToken = default)
+    {
+        ValidateSource(source);
+        var args = new List<string> { "source", "list", "--name", source, "--disable-interactivity", "--output-locale", "en-US" };
+        return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
+    }
+
     public async Task<WingetInstalledState> GetInstalledStateAsync(string packageId, string source, CancellationToken cancellationToken = default)
     {
         ValidatePackageId(packageId);
@@ -65,6 +81,22 @@ public sealed class WingetService
             throw new AgentException("INVALID_QUERY", "Search query must be a non-empty single-line value of at most 200 characters.", ExitCodes.Usage);
         var args = new List<string> { "search", "--query", query.Trim(), "--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US" };
         return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(90), cancellationToken: cancellationToken);
+    }
+
+    public Task<ProcessOutput> SearchAsync(string query, string source, CancellationToken cancellationToken = default)
+    {
+        ValidateSource(source);
+        if (string.IsNullOrWhiteSpace(query) || query.Length > 200 || query.Contains('\r') || query.Contains('\n') || query.StartsWith('-'))
+            throw new AgentException("INVALID_QUERY", "Search query must be a non-empty single-line value of at most 200 characters.", ExitCodes.Usage);
+        var args = new List<string> { "search", "--query", query.Trim(), "--source", source, "--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US" };
+        return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(90), cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Lists registered Winget sources, including custom/third-party ones, without changing any source.</summary>
+    public Task<ProcessOutput> ListSourcesAsync(CancellationToken cancellationToken = default)
+    {
+        var args = new List<string> { "source", "list", "--disable-interactivity", "--output-locale", "en-US" };
+        return _runner.RunAsync(_locator.ResolveExecutable(), args, timeout: TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
     }
 
     public static string? ParseVersion(string showOutput)

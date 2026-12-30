@@ -78,8 +78,40 @@ public sealed class HostLaunchPolicyTests
         Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "-bad", out _));
         Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.0\n--force", out _));
         Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --force"));
-        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --source winget"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --source winget extra"));
         Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("install-winget --id Good.Id"));
         Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("install-winget --id Good.Id --version 1.0 --silent"));
+    }
+
+    [TestMethod]
+    public void WingetIntent_AllowsRegisteredSourceAndStrictUninstallIntent()
+    {
+        Assert.AreEqual("install-winget --id Good.Id --version 1.2.3 --source contoso",
+            HostLaunchPolicy.BuildWingetInstallArguments("Good.Id", "1.2.3", "contoso"));
+        Assert.AreEqual("install-winget --id Good.Id --version 1.2.3",
+            HostLaunchPolicy.BuildWingetInstallArguments("Good.Id", "1.2.3", "winget"));
+        Assert.AreEqual("install-winget --id Good.Id --version 1.2.3",
+            HostLaunchPolicy.BuildWingetInstallArguments("Good.Id", "1.2.3", "WINGET"));
+        Assert.AreEqual("install-winget --id Good.Id --version 1.2.3 --source winget-source_1",
+            HostLaunchPolicy.BuildWingetInstallArguments("Good.Id", "1.2.3", "winget-source_1"));
+        Assert.AreEqual("uninstall-winget --id astral-sh.uv --source contoso",
+            HostLaunchPolicy.BuildWingetUninstallArguments("astral-sh.uv", "contoso"));
+        var uninstallPs = HostLaunchPolicy.CreateStartInfo("uninstall-winget --id astral-sh.uv --source winget");
+        Assert.AreEqual("runas", uninstallPs.Verb);
+        Assert.IsTrue(uninstallPs.UseShellExecute);
+
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.2.3", "bad source", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.2.3", "winget\n--force", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.2.3", "-source", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetInstallArguments("Good.Id", "1.2.3", "a" + new string('b', 70), out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetUninstallArguments("bad id", "winget", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetUninstallArguments("Good.Id", "bad source", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetUninstallArguments("Good.Id --force", "winget", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildWingetUninstallArguments("Good.Id", "winget --purge", out _));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildWingetUninstallArguments("Good.Id", "bad/source"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id --source winget --version 1.0"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id --source winget --force"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id --source winget --allow-reboot"));
     }
 }

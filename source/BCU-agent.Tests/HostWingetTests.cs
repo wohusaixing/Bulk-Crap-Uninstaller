@@ -4,6 +4,7 @@
 */
 
 using BCU_agent.Host;
+using BCU_agent.Shared;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UninstallTools;
 

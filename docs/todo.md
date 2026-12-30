@@ -57,6 +57,8 @@
 
 ## P2 Winget 补全
 
+> 进度（2026-12-31）：Winget 卸载宿主生产命令、共享源/manifest/list 解析、GUI 任意注册源选择、多安装器/缺哈希证据展示与 Winget 卸载按钮已落地并有单测（全套82项通过）。Winget 与显式升级尚未实现；宿主仍未部署，真实 UAC/Winget 生产路径未验收。
+
 - [ ] 宿主 `uninstall-winget`：仅已安装精确包、显示来源/版本/发布者/风险，用户确认后调用可信 Winget 卸载；卸载后 `winget list` + 新鲜盘点确认包消失，否则 Unverified；不动依赖/不强制清理/不自动升级。
 - [ ] GUI Winget 页允许选择任意已注册源（加载 source list），执行意图传 `--source`；自定义/多安装器/缺哈希风险在 GUI 预览中结构化显示，不要求去命令行。
 - [ ] GUI 多安装器证据展示：每个安装器类型/架构/scope/URL/哈希/缺失风险，说明 Winget 默认选择的不确定性；不传任意 installer-index 参数。
