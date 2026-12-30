@@ -25,6 +25,9 @@ public sealed class MainForm : Form
     private readonly Button _refresh = new();
     private readonly Button _previewUninstall = new();
     private readonly Button _checkGitHubUpdate = new();
+    private readonly ComboBox _gitHubAsset = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Button _runGitHubUpgrade = new();
+    private readonly Label _gitHubUpgradeHint = new();
     private readonly Button _runUninstall = new();
     private readonly TextBox _wingetQuery = new();
     private readonly TextBox _wingetId = new();
@@ -61,6 +64,8 @@ public sealed class MainForm : Form
     private string? _wingetPreviewId;
     private string? _wingetPreviewVersion;
     private string? _wingetPreviewSource;
+    private GitHubUpdateResult? _gitHubUpdateResult;
+    private string? _gitHubCheckedAppId;
     private HostReadiness _host = new(false, "Checking protected host…", null);
     private DateTimeOffset? _hostRequestedAt;
     private bool _busy;
@@ -95,28 +100,47 @@ public sealed class MainForm : Form
     private TabPage BuildInstalledTab()
     {
         var page = new TabPage("Installed software");
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 52, Padding = new Padding(8), WrapContents = false };
-        top.Controls.Add(new Label { Text = "Search:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 142, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var inventoryRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        top.Controls.Add(inventoryRow);
+        inventoryRow.Controls.Add(new Label { Text = "Search:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
         _search.Width = 300;
         _search.PlaceholderText = "Name, publisher or install location";
         _search.TextChanged += (_, _) => RenderApps();
-        top.Controls.Add(_search);
+        inventoryRow.Controls.Add(_search);
         _refresh.Text = "Refresh fresh inventory";
         _refresh.AutoSize = true;
         _refresh.Click += async (_, _) => await LoadInventoryAsync(true);
-        top.Controls.Add(_refresh);
+        inventoryRow.Controls.Add(_refresh);
         _previewUninstall.Text = "Preview uninstall (no execution)";
         _previewUninstall.AutoSize = true;
         _previewUninstall.Click += async (_, _) => await PreviewUninstallAsync();
-        top.Controls.Add(_previewUninstall);
+        inventoryRow.Controls.Add(_previewUninstall);
         _checkGitHubUpdate.Text = "Check GitHub update (read-only)…";
         _checkGitHubUpdate.AutoSize = true;
         _checkGitHubUpdate.Click += async (_, _) => await CheckGitHubUpdateAsync();
-        top.Controls.Add(_checkGitHubUpdate);
+        inventoryRow.Controls.Add(_checkGitHubUpdate);
         _runUninstall.Text = "Start protected uninstall…";
         _runUninstall.AutoSize = true;
         _runUninstall.Click += (_, _) => LaunchUninstall();
-        top.Controls.Add(_runUninstall);
+        inventoryRow.Controls.Add(_runUninstall);
+
+        var gitHubUpgradeRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        top.Controls.Add(gitHubUpgradeRow);
+        gitHubUpgradeRow.Controls.Add(new Label { Text = "Release asset:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _gitHubAsset.Width = 260;
+        _gitHubAsset.Enabled = false;
+        _gitHubAsset.SelectedIndexChanged += (_, _) => UpdateButtons();
+        gitHubUpgradeRow.Controls.Add(_gitHubAsset);
+        _runGitHubUpgrade.Text = "Run read-only GitHub update check first";
+        _runGitHubUpgrade.AutoSize = true;
+        _runGitHubUpgrade.Click += (_, _) => LaunchGitHubUpgrade();
+        gitHubUpgradeRow.Controls.Add(_runGitHubUpgrade);
+        _gitHubUpgradeHint.AutoSize = true;
+        _gitHubUpgradeHint.MaximumSize = new Size(1300, 0);
+        _gitHubUpgradeHint.Margin = new Padding(3, 2, 3, 2);
+        top.Controls.Add(_gitHubUpgradeHint);
+        top.Resize += (_, _) => _gitHubUpgradeHint.MaximumSize = new Size(Math.Max(300, top.ClientSize.Width - top.Padding.Horizontal - 8), 0);
 
         var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 640 };
         _apps.Dock = DockStyle.Fill;
@@ -494,10 +518,13 @@ public sealed class MainForm : Form
     {
         if (_apps.SelectedItem is not AppRecord app)
         {
+            ClearGitHubSelection();
             _details.Text = "Select an application to inspect its recorded evidence.\r\n\r\nPreview and protected execution are separate. This process never removes software itself.";
             UpdateButtons();
             return;
         }
+        if (!string.Equals(_gitHubCheckedAppId, app.Id, StringComparison.Ordinal))
+            ClearGitHubSelection();
         _details.Text = string.Join(Environment.NewLine, new[]
         {
             app.DisplayName, new string('─', Math.Min(80, Math.Max(20, app.DisplayName.Length))),
@@ -538,14 +565,24 @@ public sealed class MainForm : Form
         if (_busy || _apps.SelectedItem is not AppRecord app || _runtime == null) return;
         if (!GitHubUpdateService.TryMapRepository(app, out var repo))
         {
+            ClearGitHubSelection();
             _status.Text = "GitHub update check unavailable: this app has no explicit GitHub repository-root mapping in its metadata.";
             return;
         }
+        ClearGitHubSelection();
         SetBusy(true);
         _status.Text = $"Checking GitHub releases for {repo.Owner}/{repo.Repository} (read-only)…";
         try
         {
             var result = await _runtime.GitHubUpdates.CheckAsync(app);
+            if (!string.Equals((_apps.SelectedItem as AppRecord)?.Id, app.Id, StringComparison.Ordinal))
+            {
+                _status.Text = "GitHub update check completed for a previously selected application; the stale result was discarded and nothing was changed.";
+                return;
+            }
+            _gitHubCheckedAppId = app.Id;
+            _gitHubUpdateResult = result;
+            PopulateGitHubAssets(result);
             _details.Text = FormatGitHubUpdate(app, result);
             _status.Text = result.Status switch
             {
@@ -560,6 +597,57 @@ public sealed class MainForm : Form
             _status.Text = "GitHub update check unavailable. Nothing was changed.";
         }
         finally { SetBusy(false); }
+    }
+
+    private void ClearGitHubSelection()
+    {
+        _gitHubCheckedAppId = null;
+        _gitHubUpdateResult = null;
+        _gitHubAsset.BeginUpdate();
+        try
+        {
+            _gitHubAsset.Items.Clear();
+            _gitHubAsset.SelectedIndex = -1;
+        }
+        finally { _gitHubAsset.EndUpdate(); }
+        _gitHubAsset.Enabled = false;
+        _runGitHubUpgrade.Enabled = false;
+        _gitHubUpgradeHint.Text = string.Empty;
+    }
+
+    private void PopulateGitHubAssets(GitHubUpdateResult result)
+    {
+        _gitHubAsset.BeginUpdate();
+        try
+        {
+            _gitHubAsset.Items.Clear();
+            _gitHubAsset.SelectedIndex = -1;
+            if (result.Status != GitHubUpdateStatus.UpdateAvailable)
+                return;
+            foreach (var asset in result.Assets)
+                _gitHubAsset.Items.Add(asset.Name);
+            var preferred = result.Assets.FirstOrDefault(x =>
+                x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)
+                || x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+            if (preferred != null)
+                _gitHubAsset.SelectedItem = preferred.Name;
+            else if (_gitHubAsset.Items.Count > 0)
+                _gitHubAsset.SelectedIndex = 0;
+        }
+        finally { _gitHubAsset.EndUpdate(); }
+    }
+
+    private void LaunchGitHubUpgrade()
+    {
+        if (_busy || !_host.Ready || _apps.SelectedItem is not AppRecord app) return;
+        if (!GitHubUpgradeSelection.TryBuildArguments(app, _gitHubCheckedAppId, _gitHubUpdateResult, _gitHubAsset.SelectedItem as string, out var arguments, out var reason))
+        {
+            _status.Text = "GitHub upgrade unavailable: " + reason;
+            UpdateButtons();
+            return;
+        }
+        try { LaunchCheckedHost(arguments, "GitHub upgrade"); }
+        catch (Exception ex) { ShowLaunchError(ex); }
     }
 
     private string CurrentWingetSource() => _wingetSource.SelectedItem?.ToString() ?? "winget";
@@ -785,6 +873,27 @@ public sealed class MainForm : Form
         _previewUninstall.Enabled = canUninstall;
         _checkGitHubUpdate.Enabled = !_busy && app != null && GitHubUpdateService.TryMapRepository(app, out _);
         _runUninstall.Enabled = canUninstall && _host.Ready;
+        var gitHubReason = string.Empty;
+        var gitHubEligible = app != null
+            && GitHubUpgradeSelection.TryBuildArguments(app, _gitHubCheckedAppId, _gitHubUpdateResult,
+                _gitHubAsset.SelectedItem as string, out _, out gitHubReason);
+        var gitHubCheckApplies = app != null && _gitHubUpdateResult != null
+            && string.Equals(_gitHubCheckedAppId, app.Id, StringComparison.Ordinal);
+        _gitHubAsset.Enabled = !_busy && gitHubCheckApplies
+            && _gitHubUpdateResult!.Status == GitHubUpdateStatus.UpdateAvailable
+            && _gitHubAsset.Items.Count > 0;
+        var canHostGitHubUpgrade = !_busy && _host.Ready && gitHubEligible;
+        _runGitHubUpgrade.Enabled = canHostGitHubUpgrade;
+        _runGitHubUpgrade.Text = !_host.Ready
+            ? "Protected host not deployed"
+            : canHostGitHubUpgrade ? "Start protected GitHub upgrade…" : "GitHub upgrade unavailable";
+        _gitHubUpgradeHint.Text = app == null
+            ? "Select an application, then run the read-only GitHub update check."
+            : !gitHubEligible
+                ? gitHubReason
+                : !_host.Ready
+                    ? "Protected host not ready: " + _host.Reason + " Once a signed protected host is deployed: " + gitHubReason
+                    : gitHubReason;
         _previewInstall.Enabled = !_busy && _inspected != null;
         var canHostInstall = !_busy && _host.Ready && _inspected != null && _inspectedUri != null
             && _inspected.SignatureStatus == "valid" && _inspected.SourceKind is "github" or "vendor";
@@ -890,10 +999,14 @@ public sealed class MainForm : Form
         foreach (var asset in result.Assets)
         {
             lines.Add($"  - {asset.Name}  ({asset.Size} bytes)");
+            lines.Add("    GitHub digest: " + (asset.DigestSha256 ?? "not reported — host must rely on actual SHA256/signature checks"));
             lines.Add($"    {asset.DownloadUrl}");
         }
         lines.Add(string.Empty);
         lines.Add("This is a read-only update check using GitHub's public API without credentials. It does not prove the installed app came from that repository, does not validate release binaries, and creates no execution permission.");
+        lines.Add(string.Empty);
+        lines.Add("PROTECTED UPGRADE (GUI submits only a checked intent when eligible)");
+        lines.Add("Select one .msi/.exe release asset above. The protected host will re-query this release, download to protected staging, verify the GitHub digest (when reported) plus actual SHA256/signature, and ask for its own confirmation. This GUI never downloads or executes the asset.");
         return string.Join(Environment.NewLine, lines);
     }
 
