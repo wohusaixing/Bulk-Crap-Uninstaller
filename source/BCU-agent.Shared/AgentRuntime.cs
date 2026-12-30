@@ -15,6 +15,7 @@ public sealed class AgentRuntime
     public required AuditLog Audit { get; init; }
     public required InventoryService Inventory { get; init; }
     public required WingetService Winget { get; init; }
+    public required GitHubUpdateService GitHubUpdates { get; init; }
     public required InstallerService Installers { get; init; }
     public required PlanStore Store { get; init; }
     public required PlanService Plans { get; init; }
@@ -26,7 +27,8 @@ public sealed class AgentRuntime
         Func<DateTimeOffset>? clock = null,
         IWingetLocator? wingetLocator = null,
         ISignatureVerifier? signatureVerifier = null,
-        Func<HttpClient>? httpClientFactory = null)
+        Func<HttpClient>? httpClientFactory = null,
+        Func<HttpClient>? gitHubClientFactory = null)
     {
         runner ??= new ProcessRunner();
         scanner ??= new BcuSoftwareScanner();
@@ -36,11 +38,12 @@ public sealed class AgentRuntime
         var inventory = new InventoryService(paths, scanner, audit);
         var winget = new WingetService(runner, wingetLocator);
         var installers = new InstallerService(paths, audit, signatureVerifier, httpClientFactory);
+        var githubUpdates = new GitHubUpdateService(gitHubClientFactory);
         var store = new PlanStore(paths, clock);
         var plans = new PlanService(store, audit, inventory, winget, installers);
         return new AgentRuntime
         {
-            Paths = paths, Audit = audit, Inventory = inventory, Winget = winget, Installers = installers,
+            Paths = paths, Audit = audit, Inventory = inventory, Winget = winget, GitHubUpdates = githubUpdates, Installers = installers,
             Store = store, Plans = plans
         };
     }

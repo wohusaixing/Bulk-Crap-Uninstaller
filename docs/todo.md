@@ -78,6 +78,8 @@
 ## P4 安装/卸载覆盖范围 + 升级（新纳入范围）
 
 > 进度（2026-12-31）：卸载覆盖新增 SdbInst、受限 WindowsFeature、直接 EXE 的 InstallShield/Unknown，以及**受限 StoreApp/MSIX**（上游 Comment 全包名严格校验、排除系统/保护/Windows目录，进程内 Windows PackageManager.RemovePackageAsync，无 PowerShell/Helper；不开放清理；API成功仍只按新鲜盘点消失判 Verified）。新增测试后全套117项通过。Steam/Oculus/Chocolatey/PowerShell/SimpleDelete、Scoop/官网/GitHub 升级仍未实现；StoreApp 真实 API 未调用/UAC未验收，本机当前无 StoreApp 缓存可验证真实包名。
+>
+> 更新：GitHub Release **只读更新检查**已实现并接入 GUI（仅 AboutUrl/InstallSource 明确 GitHub repo 根，不猜；官方 releases/latest API；UpToDate/UpdateAvailable/Unknown；资产只展示；无下载/无执行/无 token；不真实外网 smoke）。全套125项通过。GitHub 下载/验签/升级执行仍未实现，Scoop/官网升级未实现。
 
 ### 安装/卸载范围
 

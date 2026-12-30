@@ -24,6 +24,7 @@ public sealed class MainForm : Form
     private readonly Label _status = new();
     private readonly Button _refresh = new();
     private readonly Button _previewUninstall = new();
+    private readonly Button _checkGitHubUpdate = new();
     private readonly Button _runUninstall = new();
     private readonly TextBox _wingetQuery = new();
     private readonly TextBox _wingetId = new();
@@ -108,6 +109,10 @@ public sealed class MainForm : Form
         _previewUninstall.AutoSize = true;
         _previewUninstall.Click += async (_, _) => await PreviewUninstallAsync();
         top.Controls.Add(_previewUninstall);
+        _checkGitHubUpdate.Text = "Check GitHub update (read-only)…";
+        _checkGitHubUpdate.AutoSize = true;
+        _checkGitHubUpdate.Click += async (_, _) => await CheckGitHubUpdateAsync();
+        top.Controls.Add(_checkGitHubUpdate);
         _runUninstall.Text = "Start protected uninstall…";
         _runUninstall.AutoSize = true;
         _runUninstall.Click += (_, _) => LaunchUninstall();
@@ -507,6 +512,7 @@ public sealed class MainForm : Form
             $"Uninstall possible: {app.UninstallPossible}    Quiet possible: {app.QuietUninstallPossible}",
             $"Registry path     : {app.RegistryPath ?? "unknown"}",
             $"Uninstaller       : {app.UninstallerFullFilename ?? "unknown"}",
+            $"GitHub repo       : {(GitHubUpdateService.TryMapRepository(app, out var repo) ? $"{repo.Owner}/{repo.Repository} (explicit metadata; not guessed)" : "not mapped")}",
             string.Empty, "Preview only. A preview plan is not permission to execute."
         });
         UpdateButtons();
@@ -524,6 +530,35 @@ public sealed class MainForm : Form
             _status.Text = "Uninstall preview created. Nothing was started.";
         }
         catch (Exception ex) { _status.Text = "Preview unavailable: " + ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task CheckGitHubUpdateAsync()
+    {
+        if (_busy || _apps.SelectedItem is not AppRecord app || _runtime == null) return;
+        if (!GitHubUpdateService.TryMapRepository(app, out var repo))
+        {
+            _status.Text = "GitHub update check unavailable: this app has no explicit GitHub repository-root mapping in its metadata.";
+            return;
+        }
+        SetBusy(true);
+        _status.Text = $"Checking GitHub releases for {repo.Owner}/{repo.Repository} (read-only)…";
+        try
+        {
+            var result = await _runtime.GitHubUpdates.CheckAsync(app);
+            _details.Text = FormatGitHubUpdate(app, result);
+            _status.Text = result.Status switch
+            {
+                GitHubUpdateStatus.UpdateAvailable => $"GitHub update check: a newer release tag is reported for {repo.Owner}/{repo.Repository}. Nothing was downloaded or upgraded.",
+                GitHubUpdateStatus.UpToDate => $"GitHub update check: installed version is equal to or newer than the latest stable release tag. Nothing was changed.",
+                _ => "GitHub update check returned Unknown. Nothing was downloaded or upgraded."
+            };
+        }
+        catch (Exception ex)
+        {
+            _details.Text = "GITHUB RELEASE UPDATE CHECK — READ-ONLY\r\n\r\nUpdate check unavailable: " + ex.Message + "\r\nNothing was downloaded or upgraded.";
+            _status.Text = "GitHub update check unavailable. Nothing was changed.";
+        }
         finally { SetBusy(false); }
     }
 
@@ -748,6 +783,7 @@ public sealed class MainForm : Form
         var app = _apps.SelectedItem as AppRecord;
         var canUninstall = !_busy && app != null && app.UninstallPossible && !app.IsProtected && !app.SystemComponent;
         _previewUninstall.Enabled = canUninstall;
+        _checkGitHubUpdate.Enabled = !_busy && app != null && GitHubUpdateService.TryMapRepository(app, out _);
         _runUninstall.Enabled = canUninstall && _host.Ready;
         _previewInstall.Enabled = !_busy && _inspected != null;
         var canHostInstall = !_busy && _host.Ready && _inspected != null && _inspectedUri != null
@@ -828,6 +864,38 @@ public sealed class MainForm : Form
         $"Trust decision : {a.TrustDecision}",
         "Trust reasons  :", string.Join(Environment.NewLine, a.TrustReasons.Select(x => "  - " + x))
     });
+
+    private static string FormatGitHubUpdate(AppRecord app, GitHubUpdateResult result)
+    {
+        var lines = new List<string>
+        {
+            "GITHUB RELEASE UPDATE CHECK — READ-ONLY EVIDENCE",
+            "No download, installer, upgrade or cleanup was started.",
+            string.Empty,
+            $"Application       : {app.DisplayName}",
+            $"Installed version : {result.InstalledVersion ?? app.DisplayVersion ?? "unknown"}",
+            $"Repository        : {(result.Repository != null ? result.Repository.Owner + "/" + result.Repository.Repository : "not mapped")}",
+            $"Status            : {result.Status}",
+            $"Reason            : {result.Reason ?? "(none)"}"
+        };
+        if (result.LatestVersion != null) lines.Add($"Latest release tag: {result.LatestVersion}");
+        if (!string.IsNullOrWhiteSpace(result.ReleaseName)) lines.Add($"Release name      : {result.ReleaseName}");
+        if (result.PublishedAtUtc != null) lines.Add($"Published (UTC)   : {result.PublishedAtUtc:yyyy-MM-dd HH:mm:ss}");
+        if (!string.IsNullOrWhiteSpace(result.ReleaseUrl)) lines.Add($"Release page      : {result.ReleaseUrl}");
+        if (result.IsPrerelease == true) lines.Add("Release is marked prerelease; no stable update conclusion is made.");
+        if (result.IsDraft == true) lines.Add("Release is marked draft; no update conclusion is made.");
+        lines.Add(string.Empty);
+        lines.Add($"Release assets reported by GitHub ({result.Assets.Count}) — evidence only, not downloaded or verified by this app:");
+        if (result.Assets.Count == 0) lines.Add("  (none reported)");
+        foreach (var asset in result.Assets)
+        {
+            lines.Add($"  - {asset.Name}  ({asset.Size} bytes)");
+            lines.Add($"    {asset.DownloadUrl}");
+        }
+        lines.Add(string.Empty);
+        lines.Add("This is a read-only update check using GitHub's public API without credentials. It does not prove the installed app came from that repository, does not validate release binaries, and creates no execution permission.");
+        return string.Join(Environment.NewLine, lines);
+    }
 
     private static string FormatWingetEvidence(string requestedSource, WingetSourceInfo? source, WingetPackageEvidence evidence)
     {
