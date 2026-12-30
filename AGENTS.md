@@ -14,7 +14,7 @@
 - **路线阶段（用户确认）：** 先做结构化结果通道、GUI 结果页、宿主运行状态、受保护审计查看、备份恢复 UI/命令；再补 Winget 卸载及自定义源/多安装器配置页面；继续完善同会话文件/目录/注册表清理与安装/卸载范围；升级（Winget/Scoop/官网/GitHub）纳入后续实现。延迟清理放下一阶段；打包部署暂不管；测试支撑保持。每轮应检查是否推动这些主线功能，不堆无关小功能。
 - **当前实际交付状态：** 已在 DSH 接入的实际能力仍然只有**只读盘点 + 预览计划**：`source/BCU-agent` 的 CLI 与 stdio MCP，**没有** `apply`、清理或 UAC 入口。原执行原型 `ApplyService/PlanExecutor/CleanupEngine/ElevatedWorkerMain` 已删除，不能复活或修改后复用。
 - **新执行层状态：** 详见 `docs/project-state.md`。实验宿主已具备 MSI/部分 EXE 卸载、签名文件/Winget 安装与同会话文件/目录/注册表候选审阅清理代码及单测；普通权限 GUI 已接入预览与受保护宿主启动入口。宿主未部署/未生产签名、未做真实 UAC 验收，DSH 仍只读，不宣称生产可用。按用户授权，代码已提交并推送到个人 fork，未向上游提交 PR。
-- **入口（上下文压缩/恢复时先读）：** `docs/project-state.md` 是当前状态、用户决策、代码边界与下一步的权威短文档。其后读 `README.md`、`docs/agent-interface.md`、`docs/protected-execution-design.md`、`.git/testagent/review.md`（内部评审记录）。原始调研见 `docs/research-and-design.md`。
+- **入口（上下文压缩/恢复时先读）：** `docs/project-state.md` 是当前状态、用户决策、代码边界的权威短文档；`docs/todo.md` 是暂停/恢复期间按优先级推进的主线待办清单。其后读 `README.md`、`docs/agent-interface.md`、`docs/protected-execution-design.md`、`.git/testagent/review.md`（内部评审记录）。原始调研见 `docs/research-and-design.md`。
 - **不做：** 不把某个 AI 厂商写进核心逻辑；不在没有用户明确授权时修改软件、删除文件、提交或推送；不把“能生成计划”描述成“能执行”。
 
 ## 安全与边界（长期有效）
