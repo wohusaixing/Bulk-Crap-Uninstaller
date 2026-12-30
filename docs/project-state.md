@@ -69,7 +69,7 @@
 2. 同一宿主会话的代码级垂直路径已实现并单测：新鲜盘点 → 宿主确认卸载 → 重新盘点逐目标核验 → 宿主输入副本 + 最新完整已安装列表重扫 → 候选清单与默认选择 → 用户单独确认选中项 → 单文件隔离 → 结果/审计。仍缺真实 UAC/VM 验收；闭包为宿主进程内副本而非深度不可变，不抗管理员内存篡改。
 3. 同一共享核心服务供 GUI/AI 展示；GUI 只提交意图并展示，不启动安装器/不删除。真实变更仍由宿主自己的窗口作最终确认。
 4. 目录隔离已接入实验流程并有临时目录树测试；注册表键/值隔离也已接入，53 项通过，随机 HKCU 测试键覆盖 SZ/EXPAND_SZ/DWORD/QWORD/BINARY/MULTI_SZ 备份删除恢复、整键树恢复、原位置重装/值变化拒绝覆盖、测试前缀外拒绝；REG_NONE/REG_DWORD_BIG_ENDIAN 未单独往返测试，LINK/RESOURCE_LIST/未知类型不支持拒绝；备份不含/恢复 ACL、owner、security descriptor。仍未过真实 UAC/VM 验收；目录限制见 `docs/cleanup-design.md` 与实现：重复捕获+移动前比对非整树持锁，拒绝 reparse/硬链接/加密/稀疏等，未检测隐藏 ADS，不保留全部 NTFS 元数据。
-5. Winget 保守执行路径已写入 `WingetInstallHost` 并接入宿主生产命令 `install-winget --id <exact-id> --version <exact-version>`：只接受官方 winget 源、单安装器且明确 SHA256、exact id/version，先拒绝已装，宿主自有确认、确认后复核变化拒绝；依赖 Microsoft 签名 Winget 对其官方 manifest 的 SHA256 校验，CLI 不保留可独立复算的安装器，最后检查后 manifest 被换的窗口无法冻结。仅 fake gateway 单测，未运行真实 winget install/UAC；GUI 的 Winget 页仍仅只读。仍需真实部署/UAC/签名验收与 GUI 接入。
+5. Winget 执行路径已写入 `WingetInstallHost` 并接入宿主生产命令 `install-winget --id <exact-id> --version <exact-version> [--source <registered-source>]`。按用户最新澄清：任意已注册源（自定义/第三方）、多安装器、缺 SHA256 的包都可展示证据/风险并经用户确认，不再因非官方/多安装器/缺哈希硬拒；坏格式哈希/非法源名/非 HTTPS 仍拒绝。执行仍固定 exact id/version/source、不升级已装包、不传任意 installer-index/force/silent 等参数；来源元数据或 manifest 在确认后变化返回 PLAN_STALE。归因不匹配只 Unverified。GUI Winget 页执行入口目前固定 `--id --version` 只走默认 winget 源，自定义源仅宿主 CLI 可选；需接入 GUI 源选择。本机另以官方 Winget CLI 做了真实安装→卸载验收（选择 portable 包，无需 UAC；只读/安装结果/卸载后状态均核对），这是手工工具验收不是宿主生产入口验收；宿主仍未部署/UAC 实测，测试为 fake gateway。
 
 不要重复的坏模式：只因为评审/用户指出一个点就再加一个策略、项目或测试，却不接通端到端；不要将默认勾选规则当作删除授权；不要只报告测试数量来暗示完成；不要在未读上游已有功能时重造命名相似但语义更弱的界面。
 
