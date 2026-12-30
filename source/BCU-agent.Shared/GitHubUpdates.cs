@@ -24,7 +24,21 @@ public sealed record GitHubRepositoryMapping(string Owner, string Repository)
     public override string ToString() => Owner + "/" + Repository;
 }
 
-public sealed record GitHubReleaseAsset(string Name, long Size, string DownloadUrl);
+public sealed record GitHubReleaseAsset(string Name, long Size, string DownloadUrl, string? DigestSha256 = null);
+
+public sealed record GitHubReleaseDetailsResult
+{
+    public bool Succeeded { get; init; }
+    public string? Reason { get; init; }
+    public GitHubRepositoryMapping? Repository { get; init; }
+    public string? Tag { get; init; }
+    public string? ReleaseName { get; init; }
+    public string? ReleaseUrl { get; init; }
+    public DateTimeOffset? PublishedAtUtc { get; init; }
+    public bool IsDraft { get; init; }
+    public bool IsPrerelease { get; init; }
+    public IReadOnlyList<GitHubReleaseAsset> Assets { get; init; } = Array.Empty<GitHubReleaseAsset>();
+}
 
 public sealed record GitHubUpdateResult
 {
@@ -318,6 +332,106 @@ public sealed class GitHubUpdateService
         }
     }
 
+    /// <summary>
+    /// Fetches one exact release tag from the public GitHub API. This is still read-only and never
+    /// downloads an asset. Draft/prerelease markers are returned rather than silently accepted.
+    /// </summary>
+    public async Task<GitHubReleaseDetailsResult> GetReleaseByTagAsync(GitHubRepositoryMapping repository, string tag, CancellationToken cancellationToken = default)
+    {
+        if (repository == null)
+            return ReleaseFailed(null, null, "A GitHub repository mapping is required.");
+        if (string.IsNullOrWhiteSpace(tag))
+            return ReleaseFailed(repository, null, "A release tag is required.");
+        tag = tag.Trim();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_timeout);
+        var token = timeout.Token;
+        try
+        {
+            using var client = _clientFactory();
+            var api = new Uri($"https://api.github.com/repos/{Uri.EscapeDataString(repository.Owner)}/{Uri.EscapeDataString(repository.Repository)}/releases/tags/{Uri.EscapeDataString(tag)}");
+            using var request = new HttpRequestMessage(HttpMethod.Get, api);
+            request.Headers.UserAgent.ParseAdd("BCU-agent/0.1");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+                return ReleaseFailed(repository, tag, "GitHub API returned 403 (rate limit or access forbidden).");
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return ReleaseFailed(repository, tag, "GitHub API returned 404 (release tag not found).");
+            if (!response.IsSuccessStatusCode)
+                return ReleaseFailed(repository, tag, $"GitHub API returned HTTP {(int)response.StatusCode}; redirects are not followed.");
+            if (response.Content.Headers.ContentLength is > MaximumResponseCharacters)
+                return ReleaseFailed(repository, tag, "GitHub API response exceeded the release metadata size limit.");
+            string body;
+            await using (var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                var buffer = new char[8192];
+                var sb = new StringBuilder();
+                int read;
+                while ((read = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+                {
+                    if (sb.Length + read > MaximumResponseCharacters)
+                        return ReleaseFailed(repository, tag, "GitHub API response exceeded the release metadata size limit.");
+                    sb.Append(buffer, 0, read);
+                }
+                body = sb.ToString();
+            }
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return ReleaseFailed(repository, tag, "GitHub API returned a non-object JSON response.");
+            var actualTag = OptionalString(root, "tag_name")?.Trim();
+            var name = OptionalString(root, "name");
+            var htmlUrl = SanitizeReleaseUrl(OptionalString(root, "html_url"), repository);
+            var publishedRaw = OptionalString(root, "published_at");
+            var isDraft = OptionalBool(root, "draft") == true;
+            var isPrerelease = OptionalBool(root, "prerelease") == true;
+            if (!string.Equals(actualTag, tag, StringComparison.Ordinal))
+                return ReleaseFailed(repository, tag, "GitHub returned a different release tag than requested.");
+            var assets = ParseAssets(root, repository);
+            DateTimeOffset? publishedAt = DateTimeOffset.TryParse(publishedRaw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var dt) ? dt : null;
+            return new GitHubReleaseDetailsResult
+            {
+                Succeeded = true,
+                Reason = isDraft ? "Release is marked draft." : isPrerelease ? "Release is marked prerelease." : "Exact release metadata retrieved.",
+                Repository = repository,
+                Tag = actualTag,
+                ReleaseName = name,
+                ReleaseUrl = htmlUrl,
+                PublishedAtUtc = publishedAt,
+                IsDraft = isDraft,
+                IsPrerelease = isPrerelease,
+                Assets = assets
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ReleaseFailed(repository, tag, "The GitHub release lookup was cancelled.");
+        }
+        catch (OperationCanceledException)
+        {
+            return ReleaseFailed(repository, tag, "The GitHub release lookup timed out.");
+        }
+        catch (HttpRequestException ex)
+        {
+            return ReleaseFailed(repository, tag, "GitHub API request failed (" + ex.GetType().Name + ").");
+        }
+        catch (JsonException)
+        {
+            return ReleaseFailed(repository, tag, "GitHub API returned malformed or unexpected JSON.");
+        }
+        catch (IOException)
+        {
+            return ReleaseFailed(repository, tag, "The GitHub API response could not be read.");
+        }
+        catch (Exception)
+        {
+            return ReleaseFailed(repository, tag, "The GitHub release lookup returned an unknown result.");
+        }
+    }
+
     private static List<GitHubReleaseAsset> ParseAssets(JsonElement root, GitHubRepositoryMapping repository)
     {
         var assets = new List<GitHubReleaseAsset>();
@@ -332,7 +446,17 @@ public sealed class GitHubUpdateService
             if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !IsGitHubAssetHost(uri.Host))
                 continue;
             var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.Number && sizeEl.TryGetInt64(out var n) && n >= 0 ? n : 0L;
-            assets.Add(new GitHubReleaseAsset(name.Trim(), size, uri.AbsoluteUri));
+            string? digest = null;
+            if (item.TryGetProperty("digest", out var digestEl) && digestEl.ValueKind == JsonValueKind.String)
+            {
+                var rawDigest = digestEl.GetString();
+                if (!string.IsNullOrWhiteSpace(rawDigest))
+                {
+                    if (!TryNormalizeSha256Digest(rawDigest, out digest))
+                        continue; // malformed publisher digest: do not present this asset as verified evidence
+                }
+            }
+            assets.Add(new GitHubReleaseAsset(name.Trim(), size, uri.AbsoluteUri, digest));
         }
         return assets;
     }
@@ -359,6 +483,22 @@ public sealed class GitHubUpdateService
 
     private static GitHubUpdateResult Unknown(GitHubRepositoryMapping? repository, string? installedRaw, string reason) =>
         new() { Status = GitHubUpdateStatus.Unknown, Reason = reason, Repository = repository, InstalledVersion = installedRaw };
+
+    private static GitHubReleaseDetailsResult ReleaseFailed(GitHubRepositoryMapping? repository, string? tag, string reason) =>
+        new() { Succeeded = false, Reason = reason, Repository = repository, Tag = tag };
+
+    /// <summary>Accepts only a "sha256:" prefixed 64-hex GitHub asset digest; returns lowercase hex.</summary>
+    public static bool TryNormalizeSha256Digest(string? raw, out string? normalized)
+    {
+        normalized = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var value = raw.Trim();
+        if (!value.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) return false;
+        var hex = value["sha256:".Length..].Trim();
+        if (hex.Length != 64 || hex.Any(c => !Uri.IsHexDigit(c))) return false;
+        normalized = hex.ToLowerInvariant();
+        return true;
+    }
 
     private static HttpClient CreateClient()
     {

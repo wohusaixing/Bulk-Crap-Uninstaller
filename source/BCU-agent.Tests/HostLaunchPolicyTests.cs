@@ -114,4 +114,37 @@ public sealed class HostLaunchPolicyTests
         Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id"));
         Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("uninstall-winget --id Good.Id --source winget --allow-reboot"));
     }
+
+    [TestMethod]
+    public void GitHubUpgradeIntent_RequiresExactAppRepoTagAndAssetWithoutExtraOptions()
+    {
+        const string app = "app-0123456789abcdef";
+        Assert.IsTrue(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "WoHusaixing/Bulk-Crap-Uninstaller", "v2.4.0", "Demo-2.4.0-x64.exe", out var args));
+        Assert.AreEqual("upgrade-github --app-id app-0123456789abcdef --repo WoHusaixing/Bulk-Crap-Uninstaller --tag v2.4.0 --asset Demo-2.4.0-x64.exe", args);
+        var psi = HostLaunchPolicy.CreateStartInfo(args);
+        Assert.AreEqual(HostLaunchPolicy.ProtectedHostExecutable, psi.FileName);
+        Assert.AreEqual("runas", psi.Verb);
+        Assert.IsTrue(psi.UseShellExecute);
+        Assert.AreEqual(args, psi.Arguments);
+        Assert.IsTrue(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo.app", "release_2.4.0-rc1", "Demo_(x64)+setup.msi", out _));
+
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments("app-BAD", "acme/demo", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app + " --force", "acme/demo", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "https://github.com/acme/demo", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo/releases", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/..", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo --asset x.exe", "v2.4.0", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0 --force", "demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "demo.zip", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "dir/demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "https://evil.test/demo.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "demo name.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", ".hidden.exe", out _));
+        Assert.IsFalse(HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "demo.exe --sha256 " + new string('a', 64), out _));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.BuildGitHubUpgradeArguments(app, "acme/demo", "v2.4.0", "demo.zip"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --force"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo(args + " --sha256 " + new string('a', 64)));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("upgrade-github --app-id " + app + " --repo acme/demo --tag v2.4.0 --asset demo.exe --url https://evil.test/demo.exe"));
+        Assert.ThrowsExactly<ArgumentException>(() => HostLaunchPolicy.CreateStartInfo("upgrade-github --app-id " + app + " --repo acme/demo --tag v2.4.0"));
+    }
 }

@@ -14,6 +14,7 @@ public enum HostActionKind
     InstallWinget,
     UninstallWinget,
     UpgradeWinget,
+    UpgradeGithub,
     CleanupFiles,
     RestoreBackup
 }

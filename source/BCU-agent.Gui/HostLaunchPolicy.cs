@@ -26,6 +26,11 @@ public static class HostLaunchPolicy
     private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}( --source [A-Za-z0-9][A-Za-z0-9._-]{0,63})?$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedWingetUninstall = new("^uninstall-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --source [A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedWingetUpgrade = new("^upgrade-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --source [A-Za-z0-9][A-Za-z0-9._-]{0,63} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
+    private static readonly Regex GitHubOwner = new("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$", RegexOptions.CultureInvariant);
+    private static readonly Regex GitHubRepository = new("^[A-Za-z0-9._-]{1,100}$", RegexOptions.CultureInvariant);
+    private static readonly Regex GitHubTag = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", RegexOptions.CultureInvariant);
+    private static readonly Regex GitHubAsset = new("^[A-Za-z0-9_+()\\-\\[\\]][A-Za-z0-9._+()\\-\\[\\]]{0,195}\\.(?:msi|exe)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex CheckedGitHubUpgrade = new("^upgrade-github --app-id app-[0-9a-f]{16} --repo [A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100} --tag [A-Za-z0-9][A-Za-z0-9._-]{0,127} --asset [A-Za-z0-9_+()\\-\\[\\]][A-Za-z0-9._+()\\-\\[\\]]{0,195}\\.(?:msi|exe)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex CheckedAudit = new("^host-audit --limit (?:[1-9][0-9]{0,2})$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedListBackups = new("^list-backups$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedRestoreBackup = new("^restore-backup --id [0-9a-f]{32}$", RegexOptions.CultureInvariant);
@@ -156,6 +161,38 @@ public static class HostLaunchPolicy
         return arguments;
     }
 
+    /// <summary>
+    /// Builds the only GitHub upgrade intent the GUI may submit: exact inventory id, explicit
+    /// owner/repository root, exact release tag and exact .msi/.exe asset filename. The GUI never
+    /// supplies a download URL or path. To keep the unquoted argument vector unambiguous, asset
+    /// names accepted here are limited to safe ASCII non-whitespace characters.
+    /// </summary>
+    public static bool TryBuildGitHubUpgradeArguments(string? appId, string? repository, string? tag, string? assetName, out string arguments)
+    {
+        arguments = string.Empty;
+        if (string.IsNullOrEmpty(appId) || !AppId.IsMatch(appId)
+            || string.IsNullOrEmpty(repository) || string.IsNullOrEmpty(tag) || string.IsNullOrEmpty(assetName))
+            return false;
+        var parts = repository.Split('/');
+        if (parts.Length != 2 || !GitHubOwner.IsMatch(parts[0]) || !GitHubRepository.IsMatch(parts[1])
+            || parts[1] is "." or "..")
+            return false;
+        if (!GitHubTag.IsMatch(tag) || !GitHubAsset.IsMatch(assetName))
+            return false;
+        var candidate = "upgrade-github --app-id " + appId + " --repo " + repository + " --tag " + tag + " --asset " + assetName;
+        if (!CheckedGitHubUpgrade.IsMatch(candidate))
+            return false;
+        arguments = candidate;
+        return true;
+    }
+
+    public static string BuildGitHubUpgradeArguments(string appId, string repository, string tag, string assetName)
+    {
+        if (!TryBuildGitHubUpgradeArguments(appId, repository, tag, assetName, out var arguments))
+            throw new ArgumentException("GitHub upgrade requires an exact app id, owner/repository root, release tag and plain .msi/.exe asset name, with no extra options.", nameof(appId));
+        return arguments;
+    }
+
     public static string BuildAuditArguments(int limit = 100)
     {
         if (limit is < 1 or > 500)
@@ -190,8 +227,9 @@ public static class HostLaunchPolicy
         }
         if (string.IsNullOrWhiteSpace(checkedArguments)
             || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments) || CheckedWingetUninstall.IsMatch(checkedArguments) || CheckedWingetUpgrade.IsMatch(checkedArguments)
+                || CheckedGitHubUpgrade.IsMatch(checkedArguments)
                 || checkedAuditLimit || CheckedListBackups.IsMatch(checkedArguments) || CheckedRestoreBackup.IsMatch(checkedArguments)))
-            throw new ArgumentException("Only host high-level uninstall/install/Winget/audit/backup intents are permitted.", nameof(checkedArguments));
+            throw new ArgumentException("Only host high-level uninstall/install/Winget/GitHub upgrade/audit/backup intents are permitted.", nameof(checkedArguments));
         var host = ProtectedHostExecutable;
         return new ProcessStartInfo
         {

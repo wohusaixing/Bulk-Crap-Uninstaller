@@ -125,7 +125,16 @@ internal static class Program
                 ShowResult(report, projectionWarning);
                 return ExitCode(report);
             }
-            ShowFatal("Usage: bcu-agent-host uninstall --app-id <app-id> | install --url <https-url> --source <github|vendor> [--sha256 <64hex>] | install-winget --id <exact-id> --version <exact-version> [--source <registered-source>] | uninstall-winget --id <exact-id> --source <registered-source> [--version <installed-version>] | upgrade-winget --id <exact-id> --source <registered-source> --version <exact-target-version> | host-audit [--limit 1..500] | list-backups | restore-backup --id <32hex>. No raw commands or arbitrary arguments are accepted.");
+            if (args.Length == 9 && args[0] == "upgrade-github" && args[1] == "--app-id" && args[3] == "--repo" && args[5] == "--tag" && args[7] == "--asset")
+            {
+                var audit = new FileHostAudit();
+                var host = new GitHubUpgradeHost(new HostFreshScanner(), new GitHubReleaseGateway(), new ProtectedInstallerAcquirer(), new WindowsInstallerLauncher(), new HostInstallerRevalidator(), new WinFormsApprovalUi(), audit);
+                var report = host.UpgradeAsync(args[2], args[4], args[6], args[8]).GetAwaiter().GetResult();
+                var projectionWarning = WriteProjection(report, audit, startedAtUtc);
+                ShowResult(report, projectionWarning);
+                return ExitCode(report);
+            }
+            ShowFatal("Usage: bcu-agent-host uninstall --app-id <app-id> | install --url <https-url> --source <github|vendor> [--sha256 <64hex>] | install-winget --id <exact-id> --version <exact-version> [--source <registered-source>] | uninstall-winget --id <exact-id> --source <registered-source> [--version <installed-version>] | upgrade-winget --id <exact-id> --source <registered-source> --version <exact-target-version> | upgrade-github --app-id <app-id> --repo <owner/repo> --tag <exact-tag> --asset <exact-asset.msi|exe> | host-audit [--limit 1..500] | list-backups | restore-backup --id <32hex>. No raw commands or arbitrary arguments are accepted.");
             return 2;
         }
         catch (Exception)
