@@ -116,7 +116,16 @@ internal static class Program
                 ShowResult(report, projectionWarning);
                 return ExitCode(report);
             }
-            ShowFatal("Usage: bcu-agent-host uninstall --app-id <app-id> | install --url <https-url> --source <github|vendor> [--sha256 <64hex>] | install-winget --id <exact-id> --version <exact-version> [--source <registered-source>] | uninstall-winget --id <exact-id> --source <registered-source> [--version <installed-version>] | host-audit [--limit 1..500] | list-backups | restore-backup --id <32hex>. No raw commands or arbitrary arguments are accepted.");
+            if (args.Length == 7 && args[0] == "upgrade-winget" && args[1] == "--id" && args[3] == "--source" && args[5] == "--version")
+            {
+                var audit = new FileHostAudit();
+                var host = new WingetUpgradeHost(new HostFreshScanner(), new WingetCliGateway(), new WinFormsApprovalUi(), audit);
+                var report = host.UpgradeAsync(args[2], args[4], args[6]).GetAwaiter().GetResult();
+                var projectionWarning = WriteProjection(report, audit, startedAtUtc);
+                ShowResult(report, projectionWarning);
+                return ExitCode(report);
+            }
+            ShowFatal("Usage: bcu-agent-host uninstall --app-id <app-id> | install --url <https-url> --source <github|vendor> [--sha256 <64hex>] | install-winget --id <exact-id> --version <exact-version> [--source <registered-source>] | uninstall-winget --id <exact-id> --source <registered-source> [--version <installed-version>] | upgrade-winget --id <exact-id> --source <registered-source> --version <exact-target-version> | host-audit [--limit 1..500] | list-backups | restore-backup --id <32hex>. No raw commands or arbitrary arguments are accepted.");
             return 2;
         }
         catch (Exception)

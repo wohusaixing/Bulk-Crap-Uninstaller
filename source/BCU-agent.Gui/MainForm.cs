@@ -32,6 +32,8 @@ public sealed class MainForm : Form
     private readonly Button _wingetPreview = new();
     private readonly Button _runWinget = new();
     private readonly Button _wingetUninstall = new();
+    private readonly TextBox _wingetTargetVersion = new();
+    private readonly Button _wingetUpgrade = new();
     private readonly Button _wingetLoadSources = new();
     private readonly ComboBox _wingetSource = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox _url = new();
@@ -136,7 +138,7 @@ public sealed class MainForm : Form
     private TabPage BuildWingetTab()
     {
         var page = new TabPage("Winget discovery & preview");
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 148, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 186, Padding = new Padding(8), FlowDirection = FlowDirection.TopDown, WrapContents = false };
         var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         row1.Controls.Add(new Label { Text = "Search packages:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
         _wingetQuery.Width = 380;
@@ -194,6 +196,19 @@ public sealed class MainForm : Form
         _wingetUninstall.Click += (_, _) => LaunchWingetUninstall();
         row2.Controls.Add(_wingetUninstall);
         top.Controls.Add(row2);
+
+        var rowUpgrade = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        rowUpgrade.Controls.Add(new Label { Text = "Explicit upgrade target version:", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        _wingetTargetVersion.Width = 170;
+        _wingetTargetVersion.PlaceholderText = "e.g. 2.0.0 (never auto-latest)";
+        _wingetTargetVersion.TextChanged += (_, _) => UpdateButtons();
+        rowUpgrade.Controls.Add(_wingetTargetVersion);
+        _wingetUpgrade.Text = "Start protected Winget upgrade…";
+        _wingetUpgrade.AutoSize = true;
+        _wingetUpgrade.Click += (_, _) => LaunchWingetUpgrade();
+        rowUpgrade.Controls.Add(_wingetUpgrade);
+        rowUpgrade.Controls.Add(new Label { Text = "Host reads installed version, requires target > installed and exact target manifest; no automatic latest, force, ignore-hash or reboot.", AutoSize = true, Padding = new Padding(8, 8, 0, 0) });
+        top.Controls.Add(rowUpgrade);
         _wingetOutput.Dock = DockStyle.Fill;
         _wingetOutput.Multiline = true;
         _wingetOutput.ReadOnly = true;
@@ -201,7 +216,7 @@ public sealed class MainForm : Form
         _wingetOutput.WordWrap = false;
         _wingetOutput.BackColor = Color.White;
         _wingetOutput.Font = new Font("Consolas", 9.5f);
-        _wingetOutput.Text = "Winget discovery and preview are read-only and use the shared core. Select any registered source for search/preview; custom sources, multiple installers and missing hashes are displayed as risks rather than rejected. Installed package uninstall is an exact-id/source host action that resolves the installed version itself. When a valid signed protected host is deployed, buttons only submit checked high-level intents through UAC; this GUI never calls winget install/uninstall or deletes software.\r\n";
+        _wingetOutput.Text = "Winget discovery and preview are read-only and use the shared core. Select any registered source for search/preview; custom sources, multiple installers and missing hashes are displayed as risks rather than rejected. Installed package uninstall is an exact-id/source host action that resolves the installed version itself. Upgrade is a separate explicit intent with a user-entered target version (never automatic latest); the host confirms current→target and verifies both Winget list and fresh inventory. When a valid signed protected host is deployed, buttons only submit checked high-level intents through UAC; this GUI never calls winget install/uninstall/upgrade or deletes software.\r\n";
         page.Controls.Add(_wingetOutput);
         page.Controls.Add(top);
         return page;
@@ -689,6 +704,17 @@ public sealed class MainForm : Form
         catch (Exception ex) { ShowLaunchError(ex); }
     }
 
+    private void LaunchWingetUpgrade()
+    {
+        if (_busy || !_host.Ready) return;
+        try
+        {
+            var args = HostLaunchPolicy.BuildWingetUpgradeArguments(_wingetId.Text.Trim(), CurrentWingetSource(), _wingetTargetVersion.Text.Trim());
+            LaunchCheckedHost(args, "Winget upgrade");
+        }
+        catch (Exception ex) { ShowLaunchError(ex); }
+    }
+
     private void LaunchCheckedHost(string arguments, string kind)
     {
         var info = HostLaunchPolicy.CreateStartInfo(arguments);
@@ -733,6 +759,9 @@ public sealed class MainForm : Form
         var canHostWingetUninstall = !_busy && _host.Ready
             && HostLaunchPolicy.TryBuildWingetUninstallArguments(_wingetId.Text.Trim(), CurrentWingetSource(), out _);
         _wingetUninstall.Enabled = canHostWingetUninstall;
+        var canHostWingetUpgrade = !_busy && _host.Ready
+            && HostLaunchPolicy.TryBuildWingetUpgradeArguments(_wingetId.Text.Trim(), CurrentWingetSource(), _wingetTargetVersion.Text.Trim(), out _);
+        _wingetUpgrade.Enabled = canHostWingetUpgrade;
         _wingetSource.Enabled = !_busy;
         _wingetLoadSources.Enabled = !_busy;
         _runUninstall.Text = _host.Ready ? "Start protected uninstall…" : "Protected host not deployed";
@@ -743,6 +772,9 @@ public sealed class MainForm : Form
         _wingetUninstall.Text = !_host.Ready
             ? "Protected host not deployed"
             : canHostWingetUninstall ? "Start protected Winget uninstall…" : "Enter exact Winget id for uninstall";
+        _wingetUpgrade.Text = !_host.Ready
+            ? "Protected host not deployed"
+            : canHostWingetUpgrade ? "Start protected Winget upgrade…" : "Enter exact id and explicit target version to upgrade";
         var canReview = !_busy && _host.Ready;
         _exportAudit.Enabled = canReview;
         _listBackups.Enabled = canReview;

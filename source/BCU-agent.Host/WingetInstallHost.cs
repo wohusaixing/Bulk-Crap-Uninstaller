@@ -18,6 +18,12 @@ public interface IWingetHostGateway
     Task<ChildProcessResult> InstallAsync(string packageId, string source, string version, CancellationToken cancellationToken);
 }
 
+/// <summary>Winget upgrade requires an explicit installed version and target manifest.</summary>
+public interface IWingetUpgradeGateway : IWingetUninstallGateway
+{
+    Task<ChildProcessResult> UpgradeAsync(string packageId, string source, string targetVersion, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Production Winget boundary. Executables come only from TrustedWingetLocator; arguments are
 /// generated here as an argument vector (never through a shell). Winget itself downloads and
@@ -26,7 +32,7 @@ public interface IWingetHostGateway
 /// pins the exact version/evidence around confirmation, and relies on Microsoft-signed Winget and
 /// the selected source for acquisition.
 /// </summary>
-public sealed class WingetCliGateway : IWingetHostGateway, IWingetUninstallGateway
+public sealed class WingetCliGateway : IWingetHostGateway, IWingetUninstallGateway, IWingetUpgradeGateway
 {
     private const int NoInstalledPackageExit = -1978335212;
     private readonly IProcessRunner _runner;
@@ -131,6 +137,32 @@ public sealed class WingetCliGateway : IWingetHostGateway, IWingetUninstallGatew
         {
             return new ChildProcessResult(null, true, "Winget uninstall did not finish within the host wait limit.");
         }
+    }
+
+    public async Task<ChildProcessResult> UpgradeAsync(string packageId, string source, string targetVersion, CancellationToken cancellationToken)
+    {
+        var args = BuildUpgradeArguments(packageId, source, targetVersion);
+        try
+        {
+            var output = await RunAsync(args, TimeSpan.FromMinutes(60), cancellationToken).ConfigureAwait(false);
+            return new ChildProcessResult(output.ExitCode, false, "Observed Winget upgrade exit code " + output.ExitCode + ".");
+        }
+        catch (AgentException ex) when (ex.Code == "PROCESS_TIMEOUT")
+        {
+            return new ChildProcessResult(null, true, "Winget upgrade did not finish within the host wait limit.");
+        }
+    }
+
+    /// <summary>The complete fixed argv for an explicit upgrade; no scope/force/ignore-hash/reboot options.</summary>
+    public static string[] BuildUpgradeArguments(string packageId, string source, string targetVersion)
+    {
+        WingetService.ValidatePackageId(packageId);
+        WingetService.ValidateSource(source);
+        WingetService.ValidateVersion(targetVersion);
+        // winget upgrade --help was checked read-only: --version, --source, --id/--exact,
+        // --accept-package-agreements, --accept-source-agreements, --disable-interactivity are supported.
+        return new[] { "upgrade", "--id", packageId, "--exact", "--source", source, "--version", targetVersion,
+            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" };
     }
 
     private Task<ProcessOutput> RunAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancellationToken)

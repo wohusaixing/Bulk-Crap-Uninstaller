@@ -25,6 +25,7 @@ public static class HostLaunchPolicy
     private static readonly Regex WingetSource = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedWinget = new("^install-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}( --source [A-Za-z0-9][A-Za-z0-9._-]{0,63})?$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedWingetUninstall = new("^uninstall-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --source [A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly Regex CheckedWingetUpgrade = new("^upgrade-winget --id [A-Za-z0-9][A-Za-z0-9._+-]{0,199} --source [A-Za-z0-9][A-Za-z0-9._-]{0,63} --version [0-9A-Za-z][0-9A-Za-z._+~-]{0,99}$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedAudit = new("^host-audit --limit (?:[1-9][0-9]{0,2})$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedListBackups = new("^list-backups$", RegexOptions.CultureInvariant);
     private static readonly Regex CheckedRestoreBackup = new("^restore-backup --id [0-9a-f]{32}$", RegexOptions.CultureInvariant);
@@ -134,6 +135,27 @@ public static class HostLaunchPolicy
         return arguments;
     }
 
+    /// <summary>Explicit upgrade intent: an exact package/source plus the user-entered target version; never auto-latest.</summary>
+    public static bool TryBuildWingetUpgradeArguments(string? packageId, string? source, string? targetVersion, out string arguments)
+    {
+        arguments = string.Empty;
+        if (string.IsNullOrEmpty(packageId) || string.IsNullOrEmpty(source) || string.IsNullOrEmpty(targetVersion)
+            || !WingetPackageId.IsMatch(packageId) || !WingetSource.IsMatch(source) || !WingetVersion.IsMatch(targetVersion))
+            return false;
+        var candidate = "upgrade-winget --id " + packageId + " --source " + source + " --version " + targetVersion;
+        if (!CheckedWingetUpgrade.IsMatch(candidate))
+            return false;
+        arguments = candidate;
+        return true;
+    }
+
+    public static string BuildWingetUpgradeArguments(string packageId, string source, string targetVersion)
+    {
+        if (!TryBuildWingetUpgradeArguments(packageId, source, targetVersion, out var arguments))
+            throw new ArgumentException("Winget upgrade requires a validated exact package id, registered source name and explicit target version, with no extra options.", nameof(packageId));
+        return arguments;
+    }
+
     public static string BuildAuditArguments(int limit = 100)
     {
         if (limit is < 1 or > 500)
@@ -167,7 +189,7 @@ public static class HostLaunchPolicy
                                 && parsed is >= 1 and <= 500;
         }
         if (string.IsNullOrWhiteSpace(checkedArguments)
-            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments) || CheckedWingetUninstall.IsMatch(checkedArguments)
+            || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments) || CheckedWingetUninstall.IsMatch(checkedArguments) || CheckedWingetUpgrade.IsMatch(checkedArguments)
                 || checkedAuditLimit || CheckedListBackups.IsMatch(checkedArguments) || CheckedRestoreBackup.IsMatch(checkedArguments)))
             throw new ArgumentException("Only host high-level uninstall/install/Winget/audit/backup intents are permitted.", nameof(checkedArguments));
         var host = ProtectedHostExecutable;

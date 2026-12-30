@@ -13,6 +13,7 @@ public enum HostActionKind
     InstallFile,
     InstallWinget,
     UninstallWinget,
+    UpgradeWinget,
     CleanupFiles,
     RestoreBackup
 }
