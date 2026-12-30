@@ -29,13 +29,19 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
         string executable;
         if (mechanism.Kind == UninstallMechanismKind.WindowsInstaller)
         {
-            executable = Path.Combine(Environment.SystemDirectory, "msiexec.exe");
-            PathSafety.EnsureNoReparse(executable);
-            var systemSignature = new AuthenticodeVerifier().Inspect(executable);
-            if (systemSignature.Status != "valid" || systemSignature.SignerSubject?.Contains("Microsoft Corporation", StringComparison.OrdinalIgnoreCase) != true)
-                throw new HostSecurityException("UNTRUSTED_SYSTEM_TOOL", "System msiexec.exe failed the protected path and Microsoft signature checks.");
+            executable = ResolveMicrosoftSystemTool("msiexec.exe");
         }
-        else
+        else if (mechanism.Kind == UninstallMechanismKind.SdbInst)
+        {
+            executable = ResolveMicrosoftSystemTool("sdbinst.exe");
+            ValidateSdbMechanism(mechanism);
+        }
+        else if (mechanism.Kind == UninstallMechanismKind.WindowsFeature)
+        {
+            executable = ResolveMicrosoftSystemTool("dism.exe");
+            ValidateFeatureMechanism(mechanism);
+        }
+        else if (mechanism.Kind == UninstallMechanismKind.DirectExecutable)
         {
             executable = mechanism.ExecutablePath;
             if (!Path.IsPathFullyQualified(executable))
@@ -46,6 +52,10 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
                 throw new HostSecurityException("INVALID_SIGNATURE", "Direct uninstaller signature is invalid.");
             if (signature.Status != mechanism.SignatureStatus)
                 throw new HostSecurityException("SIGNATURE_CHANGED", "Direct uninstaller signature changed since confirmation.");
+        }
+        else
+        {
+            throw new HostSecurityException("UNSUPPORTED_MECHANISM", "The stored uninstall mechanism kind is not supported.");
         }
 
         // Keep a read-only handle open without write/delete sharing so the approved executable
@@ -84,6 +94,38 @@ public sealed class WindowsUninstallLauncher : IUninstallLauncher
                 : $"The process was still running after {_timeout}; it was not killed.");
         }
         return new ChildProcessResult(process.ExitCode, false, "Observed process exit code " + process.ExitCode + ".");
+    }
+
+    private static string ResolveMicrosoftSystemTool(string fileName)
+    {
+        var executable = Path.Combine(Environment.SystemDirectory, fileName);
+        PathSafety.EnsureNoReparse(executable);
+        var signature = new AuthenticodeVerifier().Inspect(executable);
+        if (signature.Status != "valid" || signature.SignerSubject?.Contains("Microsoft Corporation", StringComparison.OrdinalIgnoreCase) != true)
+            throw new HostSecurityException("UNTRUSTED_SYSTEM_TOOL", "System " + fileName + " failed the protected path and Microsoft signature checks.");
+        return executable;
+    }
+
+    private static void ValidateSdbMechanism(UninstallMechanism mechanism)
+    {
+        if (mechanism.Arguments.Count != 2 || mechanism.Arguments[0] != "-u"
+            || string.IsNullOrEmpty(mechanism.TargetIdentifier)
+            || !string.Equals(mechanism.Arguments[1], mechanism.TargetIdentifier, StringComparison.OrdinalIgnoreCase))
+            throw new HostSecurityException("INVALID_SDB_MECHANISM", "The SdbInst mechanism is not the fixed host-constructed form.");
+        var windowsRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!UninstallMechanismSelector.TryValidateSdbPath(mechanism.TargetIdentifier, windowsRoot, out var full, out var reason)
+            || !string.Equals(full, mechanism.TargetIdentifier, StringComparison.OrdinalIgnoreCase))
+            throw new HostSecurityException("SDB_TARGET_CHANGED", "The SDB target is no longer valid: " + reason);
+    }
+
+    private static void ValidateFeatureMechanism(UninstallMechanism mechanism)
+    {
+        var feature = mechanism.TargetIdentifier;
+        if (string.IsNullOrEmpty(feature) || !UninstallMechanismSelector.IsSupportedOptionalFeature(feature))
+            throw new HostSecurityException("UNSUPPORTED_WINDOWS_FEATURE", "The Windows feature is not in the reviewed optional-feature allow-list.");
+        var expected = new[] { "/Quiet", "/NoRestart", "/Online", "/Disable-Feature", "/FeatureName:" + feature };
+        if (!mechanism.Arguments.SequenceEqual(expected, StringComparer.Ordinal))
+            throw new HostSecurityException("INVALID_FEATURE_MECHANISM", "The Windows feature mechanism is not the fixed host-constructed form.");
     }
 }
 

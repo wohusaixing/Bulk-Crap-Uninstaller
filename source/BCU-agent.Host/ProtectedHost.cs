@@ -75,27 +75,46 @@ public sealed partial class ProtectedHost
         if (!UninstallMechanismSelector.TrySelect(target, out var mechanism, out var reason) || mechanism == null)
             return Report(HostActionKind.Uninstall, HostFinalStatus.Unsupported, "No supported uninstall mechanism: " + reason);
 
+        var cleanupMechanismSupported = mechanism.Kind is UninstallMechanismKind.WindowsInstaller or UninstallMechanismKind.DirectExecutable;
+        var mechanismDescription = mechanism.Kind switch
+        {
+            UninstallMechanismKind.WindowsInstaller => "Windows Installer product " + mechanism.ProductCode?.ToString("B"),
+            UninstallMechanismKind.DirectExecutable => "Registered direct uninstaller: " + mechanism.ExecutablePath,
+            UninstallMechanismKind.SdbInst => "Windows compatibility database removal via system sdbinst.exe: " + mechanism.TargetIdentifier,
+            UninstallMechanismKind.WindowsFeature => "Windows optional feature disable via system dism.exe: " + mechanism.TargetIdentifier,
+            _ => "unsupported mechanism"
+        };
+        var systemToolMechanism = mechanism.Kind is UninstallMechanismKind.WindowsInstaller or UninstallMechanismKind.SdbInst or UninstallMechanismKind.WindowsFeature;
         var facts = new List<HostFact>
         {
             new("Application", target.DisplayName ?? "(unnamed)"),
             new("Version", target.DisplayVersion ?? "unknown"),
             new("Publisher", target.Publisher ?? "unknown"),
             new("Install location", target.InstallLocation ?? "unknown"),
-            new("Mechanism", mechanism.Kind == UninstallMechanismKind.WindowsInstaller
-                ? "Windows Installer product " + mechanism.ProductCode?.ToString("B")
-                : "Registered direct uninstaller: " + mechanism.ExecutablePath),
+            new("Mechanism", mechanismDescription),
             new("Arguments", mechanism.Arguments.Count == 0 ? "(none)" : string.Join(' ', mechanism.Arguments)),
             new("Executable signature", mechanism.SignatureStatus == "valid"
                 ? "valid: " + (mechanism.SignerSubject ?? "catalog signer")
-                : mechanism.Kind == UninstallMechanismKind.WindowsInstaller
+                : systemToolMechanism
                     ? "Microsoft system tool verified at launch"
-                    : mechanism.SignatureStatus + ": " + (mechanism.SignerSubject ?? "no embedded publisher certificate"))
+                    : mechanism.SignatureStatus + ": " + (mechanism.SignerSubject ?? "no embedded publisher certificate")),
+            new("Change scope", mechanism.Kind switch
+            {
+                UninstallMechanismKind.SdbInst => "Remove one registered application-compatibility database below the Windows directory.",
+                UninstallMechanismKind.WindowsFeature => "Disable one allow-listed optional Windows feature system-wide. Restart may be required.",
+                _ => "Uninstall the single selected application record."
+            })
         };
         var consequences = new List<string>
         {
-            mechanism.Kind == UninstallMechanismKind.WindowsInstaller
-                ? "Windows Installer will remove this product. Its vendor UI may prompt for choices."
-                : "The installed vendor uninstaller will run with this host's administrator token and may show its own UI.",
+            mechanism.Kind switch
+            {
+                UninstallMechanismKind.WindowsInstaller => "Windows Installer will remove this product. Its vendor UI may prompt for choices.",
+                UninstallMechanismKind.DirectExecutable => "The installed vendor uninstaller will run with this host's administrator token and may show its own UI.",
+                UninstallMechanismKind.SdbInst => "The Microsoft system sdbinst.exe will unregister the specified compatibility database. Applications relying on this shim may change behavior.",
+                UninstallMechanismKind.WindowsFeature => "Microsoft DISM will disable this optional Windows feature with /NoRestart. This is a system-wide change. Windows may require a restart; the host will not reboot.",
+                _ => "The selected uninstall mechanism is not supported."
+            },
             "This action does not delete leftover files. Cleanup is offered separately only after fresh discovery confirms this target is gone.",
             "An installer or uninstaller approved to run as administrator can change software, services, files and this host's state. A valid signature proves origin, not safety."
         };
@@ -104,6 +123,12 @@ public sealed partial class ProtectedHost
             "External programs can change installed software concurrently. The host rechecks immediately before and after execution but cannot freeze Windows Installer state like a transaction.",
             "If effects cannot be attributed to this action, the result will be unverified and no cleanup will be offered."
         };
+        if (mechanism.Kind == UninstallMechanismKind.WindowsFeature)
+            warnings.Add("Only a reviewed allow-list of optional features is enabled. Core features such as .NET, Windows Search and the printing foundation are refused. A pending disable that still appears in fresh inventory will be reported Unverified, not success.");
+        if (mechanism.Kind == UninstallMechanismKind.SdbInst)
+            warnings.Add("Only an existing absolute .sdb file below the protected Windows directory and an exact '-u <path>' registered command are accepted. Other SdbInst command forms are refused. The raw uninstall string is never executed.");
+        if (!cleanupMechanismSupported)
+            warnings.Add("Same-session file/directory/registry cleanup is not offered for this system-tool uninstall mechanism.");
         var proposal = new ActionProposal
         {
             Kind = HostActionKind.Uninstall,
@@ -132,7 +157,7 @@ public sealed partial class ProtectedHost
         // uses only these host-owned copies, never the original live entries.
         IReadOnlyList<ApplicationUninstallerEntry>? frozenCleanupTargets = null;
         string? closureFailure = null;
-        if (_residualScanner != null && _cleanupReviewUi != null && _quarantine != null)
+        if (cleanupMechanismSupported && _residualScanner != null && _cleanupReviewUi != null && _quarantine != null)
         {
             try
             {
@@ -196,8 +221,9 @@ public sealed partial class ProtectedHost
                 : "The target is absent, but other software changed during execution or a related instance appeared. Attribution is unverified; no cleanup is offered."
         };
         _audit.Finish(attemptId, status, summary);
-        var finalReport = Report(HostActionKind.Uninstall, status, summary, child.ExitCode, facts, new[] { "Observation: " + child.Observation }, status == HostFinalStatus.Verified && attribution.CleanupEligible);
-        if (status != HostFinalStatus.Verified || !attribution.CleanupEligible
+        var cleanupEligible = status == HostFinalStatus.Verified && attribution.CleanupEligible && cleanupMechanismSupported;
+        var finalReport = Report(HostActionKind.Uninstall, status, summary, child.ExitCode, facts, new[] { "Observation: " + child.Observation }, cleanupEligible);
+        if (!cleanupEligible
             || _residualScanner == null || _cleanupReviewUi == null || _quarantine == null)
             return finalReport;
         if (frozenCleanupTargets == null)
@@ -242,7 +268,10 @@ public sealed partial class ProtectedHost
                && string.Equals(a.InstallLocation, b.InstallLocation, StringComparison.OrdinalIgnoreCase)
                && string.Equals(a.UninstallerFullFilename, b.UninstallerFullFilename, StringComparison.OrdinalIgnoreCase)
                && a.BundleProviderKey == b.BundleProviderKey
-               && a.UninstallerKind == b.UninstallerKind;
+               && a.UninstallerKind == b.UninstallerKind
+               && string.Equals(a.RatingId, b.RatingId, StringComparison.Ordinal)
+               && (a.UninstallerKind != UninstallerType.SdbInst
+                   || string.Equals(a.UninstallString, b.UninstallString, StringComparison.Ordinal));
     }
 
     private static bool SameMechanism(UninstallMechanism a, UninstallMechanism b)
@@ -253,7 +282,9 @@ public sealed partial class ProtectedHost
                && a.Arguments.Count == b.Arguments.Count
                && a.Arguments.Zip(b.Arguments, (x, y) => string.Equals(x, y, StringComparison.Ordinal)).All(x => x)
                && string.Equals(a.SignatureStatus, b.SignatureStatus, StringComparison.Ordinal)
-               && string.Equals(a.SignerSubject, b.SignerSubject, StringComparison.Ordinal);
+               && string.Equals(a.SignerSubject, b.SignerSubject, StringComparison.Ordinal)
+               && string.Equals(a.TargetIdentifier, b.TargetIdentifier, StringComparison.OrdinalIgnoreCase)
+               && a.MayRequireRestart == b.MayRequireRestart;
     }
 
     private static (bool TargetStillPresent, bool Confounded, bool CleanupEligible) Classify(
