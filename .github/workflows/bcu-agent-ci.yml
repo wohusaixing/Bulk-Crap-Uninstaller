@@ -1,0 +1,114 @@
+name: BCU Agent CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bcu-agent-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  build-test-bundle:
+    name: Build, test and package (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          dotnet --info
+          msbuild -version
+
+      - name: Restore AnyCPU projects
+        shell: pwsh
+        run: |
+          dotnet restore source\BulkCrapUninstaller\BulkCrapUninstaller.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet restore source\BCU-agent.Tests\BCU-agent.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build original BCU, tests and CLI
+        shell: pwsh
+        run: |
+          $projects = @(
+            'source\BulkCrapUninstaller\BulkCrapUninstaller.csproj',
+            'source\BCU-agent.Tests\BCU-agent.Tests.csproj',
+            'source\BCU-agent\BCU-agent.csproj'
+          )
+          foreach ($project in $projects) {
+            Write-Host "::group::Build $project"
+            msbuild $project /t:Rebuild /p:Configuration=Release /p:Platform=AnyCPU /v:minimal /nologo
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { exit $code }
+          }
+
+      - name: Run full test suite
+        shell: pwsh
+        run: |
+          dotnet test source\BCU-agent.Tests\BCU-agent.Tests.csproj --no-build --no-restore --configuration Release -p:Platform=AnyCPU --logger "trx;LogFileName=BCU-agent.Tests.trx" --results-directory "$env:GITHUB_WORKSPACE\TestResults"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish self-contained protected host
+        shell: pwsh
+        run: |
+          dotnet restore source\BCU-agent.Host\BCU-agent.Host.csproj -r win-x64 -p:SelfContained=true -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pub = Join-Path $env:GITHUB_WORKSPACE 'artifacts\dev-installer\host-publish'
+          if (Test-Path -LiteralPath $pub) { Remove-Item -LiteralPath $pub -Recurse -Force }
+          $publishDir = $pub.TrimEnd('\') + '\'
+          msbuild source\BCU-agent.Host\BCU-agent.Host.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true "/p:PublishDir=$publishDir" /p:PublishReadyToRun=false /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build self-signed dev installer bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-dev-installer.ps1 -SkipBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host (Get-Content artifacts\installer\BCU-Agent-Dev.zip.sha256 -Raw).Trim()
+          Write-Host ("zip_bytes={0}" -f (Get-Item artifacts\installer\BCU-Agent-Dev.zip).Length)
+          Write-Host ("bundle_files={0}" -f @(Get-ChildItem artifacts\installer\BCU-Agent-Dev -Recurse -File -Force).Count)
+          Write-Host ("payload_files={0}" -f @(Get-ChildItem artifacts\installer\BCU-Agent-Dev\payload -Recurse -File -Force).Count)
+          Write-Host ("unigetui_files={0}" -f @(Get-ChildItem artifacts\installer\BCU-Agent-Dev\payload\app\unigetui -Recurse -File -Force).Count)
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bcu-agent-test-results-${{ github.sha }}
+          path: TestResults\*.trx
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload self-signed dev installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BCU-Agent-Dev-windows-x64-${{ github.sha }}
+          path: |
+            artifacts\installer\BCU-Agent-Dev.zip
+            artifacts\installer\BCU-Agent-Dev.zip.sha256
+            packaging\DEV_INSTALLER.md
+          if-no-files-found: error
+          retention-days: 14
