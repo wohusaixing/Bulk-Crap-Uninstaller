@@ -25,6 +25,7 @@ public static class UiLayout
     public const int SplitterWidth = 8;
     public const int LeftPaneMinWidth = 340;
     public const int RightPaneMinWidth = 320;
+    public const double LeftPanePreferredShare = 0.65;
     public const int ButtonMinHeight = 32;
     public const int ButtonMinWidth = 88;
     public const int ButtonHorizontalPadding = 10;
@@ -97,7 +98,23 @@ public static class UiLayout
         var available = splitWidth - splitterWidth;
         if (available <= leftMinimum + rightMinimum)
             return leftMinimum;
-        var preferred = (int)Math.Round(available * 0.58, MidpointRounding.AwayFromZero);
+        var preferred = (int)Math.Round(available * LeftPanePreferredShare, MidpointRounding.AwayFromZero);
         return Math.Clamp(preferred, leftMinimum, available - rightMinimum);
+    }
+
+    /// <summary>
+    /// Allocates the installed-software list width so the full name gets the most room, while the
+    /// version, publisher and uninstall-kind columns still fit common values. Returns
+    /// [name, version, publisher, kind]; the widths sum to the drawable client width.
+    /// </summary>
+    public static int[] ComputeAppColumnWidths(int listClientWidth, int verticalScrollbarWidth, float? scale = null)
+    {
+        var minimum = Scale(300, scale);
+        var available = Math.Max(minimum, listClientWidth - verticalScrollbarWidth - Scale(6, scale));
+        var name = (int)Math.Round(available * 0.36, MidpointRounding.AwayFromZero);
+        var version = (int)Math.Round(available * 0.24, MidpointRounding.AwayFromZero);
+        var publisher = (int)Math.Round(available * 0.25, MidpointRounding.AwayFromZero);
+        var kind = available - name - version - publisher;
+        return new[] { name, version, publisher, kind };
     }
 }

@@ -39,6 +39,7 @@ public sealed class MainForm : Form
     private readonly Button _wingetPreview = new();
     private readonly Button _runWinget = new();
     private readonly Button _wingetUninstall = new();
+    private readonly Label _wingetHostState = new();
     private readonly TextBox _wingetTargetVersion = new();
     private readonly Button _wingetUpgrade = new();
     private readonly Button _wingetLoadSources = new();
@@ -50,6 +51,7 @@ public sealed class MainForm : Form
     private readonly Button _inspect = new();
     private readonly Button _previewInstall = new();
     private readonly Button _runInstall = new();
+    private readonly Label _installerHostState = new();
     private readonly RichTextBox _hostState = new();
     private readonly RichTextBox _hostResults = new();
     private readonly Button _refreshHostResults = new();
@@ -143,6 +145,21 @@ public sealed class MainForm : Form
         button.UseVisualStyleBackColor = true;
         button.FlatStyle = FlatStyle.Standard;
         button.Click += click;
+    }
+
+    private static void ConfigureHostStateLabel(Label label)
+    {
+        label.AutoSize = true;
+        label.ForeColor = UiLayout.MutedTextColor;
+        label.BackColor = Color.Transparent;
+        label.Margin = UiLayout.ScaledPadding(2, 6, 2, 6);
+        label.Text = UiText.HostStateChecking;
+    }
+
+    private void ApplyHostState(Label label)
+    {
+        label.Text = _host.Ready ? UiText.HostStateReady : UiText.HostStateNotReady;
+        label.ForeColor = _host.Ready ? UiLayout.ReadyTextColor : UiLayout.NotReadyTextColor;
     }
 
     private static Label CreateWrappedLabel(string text) => new()
@@ -342,15 +359,8 @@ public sealed class MainForm : Form
         // Reserve the vertical scrollbar and a little slack so populated lists do not also show a
         // horizontal scrollbar. Column widths are fractions of the real pane width, so they grow
         // with both the window and the display DPI.
-        var available = Math.Max(UiLayout.Scale(300), _apps.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - UiLayout.Scale(6));
-        var name = Math.Max(UiLayout.Scale(200), (int)(available * 0.32));
-        var version = Math.Max(UiLayout.Scale(110), (int)(available * 0.24));
-        var publisher = Math.Max(UiLayout.Scale(130), (int)(available * 0.24));
-        var kind = Math.Max(UiLayout.Scale(110), available - name - version - publisher);
-        _apps.Columns[0].Width = name;
-        _apps.Columns[1].Width = version;
-        _apps.Columns[2].Width = publisher;
-        _apps.Columns[3].Width = kind;
+        var widths = UiLayout.ComputeAppColumnWidths(_apps.ClientSize.Width, SystemInformation.VerticalScrollBarWidth);
+        for (var i = 0; i < widths.Length; i++) _apps.Columns[i].Width = widths[i];
     }
 
     private TabPage BuildInstalledTab()
@@ -370,11 +380,8 @@ public sealed class MainForm : Form
         StyleButton(_checkScoopUpdate, UiText.CheckScoop, (_, _) => CheckScoopUpdate());
         StyleButton(_runUninstall, UiText.RunUninstall, (_, _) => LaunchUninstall());
         StyleButton(_refreshInstalledHost, UiText.RefreshHostState, (_, _) => { RefreshHostReadiness(); RefreshReviewViews(); });
-        _installedHostState.AutoSize = true;
-        _installedHostState.ForeColor = UiLayout.MutedTextColor;
-        _installedHostState.BackColor = Color.Transparent;
-        _installedHostState.Margin = UiLayout.ScaledPadding(2, 9, 0, 0);
-        _installedHostState.Text = "宿主状态：正在检查…";
+        ConfigureHostStateLabel(_installedHostState);
+        _installedHostState.Text = UiText.HostStateChecking;
         var actionRow = CreateActionRow(_previewUninstall, _checkGitHubUpdate, _checkScoopUpdate, _runUninstall, _installedHostState, _refreshInstalledHost);
 
         _gitHubAsset.Enabled = false;
@@ -498,17 +505,18 @@ public sealed class MainForm : Form
         };
         StyleButton(_wingetPreview, UiText.WingetPreview, async (_, _) => await PreviewWingetAsync());
         var idRow = CreateFieldRow(UiText.WingetExactIdLabel, _wingetId, _wingetPreview);
-        StyleButton(_runWinget, "受保护 Winget 安装…", (_, _) => LaunchWinget());
-        StyleButton(_wingetUninstall, "受保护 Winget 卸载…", (_, _) => LaunchWingetUninstall());
+        StyleButton(_runWinget, UiText.WingetRunInstall, (_, _) => LaunchWinget());
+        StyleButton(_wingetUninstall, UiText.WingetRunUninstall, (_, _) => LaunchWingetUninstall());
         var wingetActionRow = CreateActionRow(_runWinget, _wingetUninstall);
+        ConfigureHostStateLabel(_wingetHostState);
 
         _wingetTargetVersion.Width = UiLayout.Scale(UiLayout.WingetVersionPreferredWidth);
         _wingetTargetVersion.PlaceholderText = "例如：2.0.0（不自动取最新）";
         _wingetTargetVersion.TextChanged += (_, _) => UpdateButtons();
-        StyleButton(_wingetUpgrade, "受保护 Winget 升级…", (_, _) => LaunchWingetUpgrade());
+        StyleButton(_wingetUpgrade, UiText.WingetRunUpgrade, (_, _) => LaunchWingetUpgrade());
         var targetRow = CreateFieldRow(UiText.WingetTargetLabel, _wingetTargetVersion, stretchInput: false, _wingetUpgrade);
         var actionHint = CreateWrappedLabel(UiText.WingetActionHint);
-        var actionContent = StackRows(idRow, wingetActionRow, targetRow, actionHint);
+        var actionContent = StackRows(_wingetHostState, idRow, wingetActionRow, targetRow, actionHint);
         root.Controls.Add(CreateSection(UiText.WingetActionSection, actionContent), 0, 1);
 
         ConfigureReadOnlyBox(_wingetOutput);
@@ -556,7 +564,8 @@ public sealed class MainForm : Form
         StyleButton(_runInstall, UiText.InstallerRun, (_, _) => LaunchInstall());
         var installActions = CreateActionRow(_inspect, _previewInstall, _runInstall);
         var installHint = CreateWrappedLabel(UiText.InstallerHint);
-        var actionContent = StackRows(installActions, installHint);
+        ConfigureHostStateLabel(_installerHostState);
+        var actionContent = StackRows(_installerHostState, installActions, installHint);
         var actionSection = CreateSection(UiText.InstallerActionSection, actionContent);
         var top = StackRows(fieldsSection, actionSection);
         top.Dock = DockStyle.Fill;
@@ -646,8 +655,9 @@ public sealed class MainForm : Form
             "是否就绪：" + YesNo(_host.Ready) + "\r\n" + _host.Reason + "\r\n\r\n" +
             "就绪时，本界面的操作按钮只会通过 UAC 提交经过校验的高阶意图；重新发现、确认、执行与核验都由宿主自己完成。\r\n" +
             "运行状态仅根据本地请求/结果投影推断，不是受保护进程或文件锁的实时状态；受保护审计才是权威记录。";
-        _installedHostState.Text = _host.Ready ? "宿主状态：已就绪（签名有效）" : "宿主状态：未就绪";
-        _installedHostState.ForeColor = _host.Ready ? UiLayout.ReadyTextColor : UiLayout.NotReadyTextColor;
+        ApplyHostState(_installedHostState);
+        ApplyHostState(_wingetHostState);
+        ApplyHostState(_installerHostState);
         UpdateButtons();
         RefreshHostResultView();
     }
@@ -1232,9 +1242,7 @@ public sealed class MainForm : Form
             && _gitHubAsset.Items.Count > 0;
         var canHostGitHubUpgrade = !_busy && _host.Ready && gitHubEligible;
         _runGitHubUpgrade.Enabled = canHostGitHubUpgrade;
-        _runGitHubUpgrade.Text = !_host.Ready
-            ? "受保护宿主未部署"
-            : canHostGitHubUpgrade ? UiText.RunGitHubUpgrade : "暂不可升级";
+        _runGitHubUpgrade.Text = UiText.RunGitHubUpgrade;
         _gitHubUpgradeHint.Text = app == null
             ? "请选择一个应用，然后执行只读 GitHub 更新检查。"
             : !gitHubEligible
@@ -1259,19 +1267,16 @@ public sealed class MainForm : Form
         _wingetLoadSources.Enabled = !_busy;
         _refreshInstalledHost.Enabled = !_busy;
         _refreshHostResults.Enabled = !_busy;
-        _installedHostState.Text = _host.Ready ? "宿主状态：已就绪（签名有效）" : "宿主状态：未就绪";
-        _installedHostState.ForeColor = _host.Ready ? UiLayout.ReadyTextColor : UiLayout.NotReadyTextColor;
-        _runUninstall.Text = _host.Ready ? UiText.RunUninstall : "受保护宿主未部署";
-        _runInstall.Text = _host.Ready ? UiText.InstallerRun : "受保护宿主未部署";
-        _runWinget.Text = !_host.Ready
-            ? "受保护宿主未部署"
-            : canHostWinget ? "受保护 Winget 安装…" : "请先生成精确 Winget 版本预览";
-        _wingetUninstall.Text = !_host.Ready
-            ? "受保护宿主未部署"
-            : canHostWingetUninstall ? "受保护 Winget 卸载…" : "请输入精确 Winget 包 ID";
-        _wingetUpgrade.Text = !_host.Ready
-            ? "受保护宿主未部署"
-            : canHostWingetUpgrade ? "受保护 Winget 升级…" : "请输入精确包 ID 与显式目标版本";
+        ApplyHostState(_installedHostState);
+        ApplyHostState(_wingetHostState);
+        ApplyHostState(_installerHostState);
+        // Keep each button's action name visible even while it is disabled. The separate host-state
+        // label, hint text and enabled state explain why the action cannot be requested yet.
+        _runUninstall.Text = UiText.RunUninstall;
+        _runInstall.Text = UiText.InstallerRun;
+        _runWinget.Text = UiText.WingetRunInstall;
+        _wingetUninstall.Text = UiText.WingetRunUninstall;
+        _wingetUpgrade.Text = UiText.WingetRunUpgrade;
         var canReview = !_busy && _host.Ready;
         _exportAudit.Enabled = canReview;
         _listBackups.Enabled = canReview;

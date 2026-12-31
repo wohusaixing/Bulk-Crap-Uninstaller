@@ -33,6 +33,9 @@ public static class UiText
     public const string GitHubAssetLabel = "GitHub 发布资产：";
     public const string RunGitHubUpgrade = "受保护 GitHub 升级…";
     public const string NoApplicationSelected = "尚未选择应用";
+    public const string HostStateChecking = "宿主状态：正在检查…";
+    public const string HostStateReady = "宿主状态：已就绪（签名有效）";
+    public const string HostStateNotReady = "宿主状态：未就绪";
 
     public const string ColumnName = "名称";
     public const string ColumnVersion = "版本";
@@ -58,6 +61,9 @@ public static class UiText
     public const string WingetTargetLabel = "显式升级目标版本：";
     public const string WingetSourceSection = "1. Winget 来源选择与只读搜索";
     public const string WingetActionSection = "2. 精确包 ID、安装预览与受保护操作";
+    public const string WingetRunInstall = "受保护 Winget 安装…";
+    public const string WingetRunUninstall = "受保护 Winget 卸载…";
+    public const string WingetRunUpgrade = "受保护 Winget 升级…";
     public const string WingetEvidenceSection = "Winget 证据与预览输出（只读）";
     public const string WingetSourceHint =
         "允许任意已注册源（包括自定义或第三方源）。来源元数据、多个安装器以及缺少 SHA256 的风险会在预览和宿主确认窗口中明确展示。";

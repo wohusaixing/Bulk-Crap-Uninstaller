@@ -34,9 +34,9 @@
 | --- | --- | --- |
 | `BCU-agent.Shared` | 共享只读/领域核心：`AgentRuntime`、盘点、`AppRecord`/身份、Winget 只读定位/服务、安装包检查/下载策略、计划模型/生成、审计/基础设施、`CleanupCandidatePolicy` | 已抽出；依赖 `UninstallTools`，不引用 WinForms 入口或 CLI/MCP |
 | `BCU-agent` | 薄入口：CLI + stdio MCP（`Program`、`CliFrontend`、`McpServer`、参数解析） | 只依赖 Shared；DSH 只读工具 |
-| `BCU-agent.Gui` | 人类普通权限 WinForms 工作台 | 五页签中文界面：已安装软件（列表/详情/卸载预览/GitHub 与 Scoop 只读更新检查/受保护显式升级入口）、Winget 发现与预览（任意已注册源/安装/卸载/显式升级）、已验证安装包、宿主、结果与恢复。TableLayoutPanel 分区、标准 ListView、可换行详情，修复按钮重叠/行裁切；仅做独立启动冒烟与纯逻辑/文案测试，未真人逐项交互验收；宿主未部署故执行按钮禁用 |
+| `BCU-agent.Gui` | 人类普通权限 WinForms 工作台 | 四个主中文页签：已安装软件（列表/详情/卸载预览/GitHub 与 Scoop 只读更新检查/受保护显式升级入口）、Winget 发现与预览（任意已注册源/安装/卸载/显式升级）、已验证安装包、宿主（含结果与状态、审计与备份子页）。TableLayoutPanel 分区、标准 ListView、可换行详情；实际截图复核确认四页无重叠、选中详情正常，已加宽列表并保留禁用按钮动作名及独立宿主状态。窗口启动与截图交互已核对，未做真人完整流程验收；宿主未部署故执行按钮禁用 |
 | `BCU-agent.Host` | 唯一受保护变更者，独立 UAC 进程 | 实验生产入口已接线：MSI/Inno/NSIS/InstallShield/Unknown 直接 EXE、SdbInst、受限 WindowsFeature、受限 StoreApp/MSIX、Winget 安装/卸载/显式升级、签名文件安装、GitHub 显式升级；确认窗体、审计/锁、同会话残留候选审阅与文件/受限目录/注册表隔离恢复；清理硬保护/ADS 拒绝。未真实部署/UAC 验收，未接入 MCP |
-| `BCU-agent.Tests` | MSTest | 最新 170 通过；覆盖真实只读 MCP 子进程、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、GUI 中文文案/启动意图与布局边界；执行路径全 fake gateway/launcher/scanner/approval，不是 UAC/VM 验收 |
+| `BCU-agent.Tests` | MSTest | 最新 171 通过；覆盖真实只读 MCP 子进程、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、GUI 中文文案/启动意图/列宽与布局边界；执行路径全 fake gateway/launcher/scanner/approval，不是 UAC/VM 验收 |
 
 明确已消除的依赖：`BCU-agent.Host.csproj` 与 `BCU-agent.Gui.csproj` 现在只引用 `BCU-agent.Shared`，不再引用 `BCU-agent` 可执行项目。`BCU-agent` 只剩入口适配。`AgentRuntime.cs` 位于 Shared，是共享只读服务组合根。
 

@@ -24,6 +24,8 @@ public sealed class GuiUiTextTests
             UiText.AppTitle, UiText.TabInstalled, UiText.TabWinget, UiText.TabInstaller, UiText.TabHost,
             UiText.SearchLabel, UiText.RefreshInventory, UiText.PreviewUninstall, UiText.CheckGitHub, UiText.CheckScoop,
             UiText.RunUninstall, UiText.GitHubAssetLabel, UiText.RunGitHubUpgrade, UiText.RefreshHostState,
+            UiText.HostStateChecking, UiText.HostStateReady, UiText.HostStateNotReady,
+            UiText.WingetRunInstall, UiText.WingetRunUninstall, UiText.WingetRunUpgrade,
             UiText.ColumnName, UiText.ColumnVersion, UiText.ColumnPublisher, UiText.ColumnUninstallKind,
             UiText.InstalledListTitle, UiText.InstalledDetailsTitle, UiText.DetailsPlaceholder,
             UiText.SearchPlaceholder, UiText.WingetSourceLabel, UiText.WingetReloadSources, UiText.WingetQueryLabel,
@@ -162,7 +164,25 @@ public sealed class GuiUiTextTests
         Assert.AreEqual(new Padding(20, 16, 20, 12), UiLayout.ScaledPadding(10, 8, 10, 6, 2f));
         var wide = UiLayout.ComputeSplitterDistance(2000, 680, 640, 16);
         Assert.IsTrue(wide >= 680 && 2000 - wide - 16 >= 640, $"scaled splitter invalid: {wide}");
+        Assert.IsTrue(wide > 2000 - wide - 16, "The list pane should receive the larger share at wide sizes.");
         Assert.IsTrue(UiLayout.DisplayScale >= 1f);
+    }
+
+    [TestMethod]
+    public void AppColumnWidths_GiveTheLongNameColumnEnoughRoomWithoutStarvingOtherColumns()
+    {
+        var widths = UiLayout.ComputeAppColumnWidths(1450, 36, 2f);
+        var drawable = 1450 - 36 - UiLayout.Scale(6, 2f);
+        Assert.AreEqual(drawable, widths.Sum());
+        Assert.IsTrue(widths[0] >= 490, "Name column too narrow: " + widths[0]);
+        Assert.IsTrue(widths[1] >= 330, "Version column too narrow: " + widths[1]);
+        Assert.IsTrue(widths[2] >= 340, "Publisher column too narrow: " + widths[2]);
+        Assert.IsTrue(widths[3] >= 200, "Uninstall kind column too narrow: " + widths[3]);
+        Assert.IsTrue(widths[0] > widths[1] && widths[0] > widths[2], "Name should be the widest column.");
+
+        var narrow = UiLayout.ComputeAppColumnWidths(500, 36, 2f);
+        Assert.AreEqual(UiLayout.Scale(300, 2f), narrow.Sum(), "Very narrow lists use the safe minimum width.");
+        Assert.IsTrue(narrow.All(x => x > 0), "No column may receive zero or negative width.");
     }
 
     [TestMethod]
@@ -225,6 +245,18 @@ public sealed class GuiUiTextTests
             var protectedButtons = buttons.Where(x => x.Text.Contains("受保护", StringComparison.Ordinal)).ToList();
             Assert.IsTrue(protectedButtons.Count >= 5);
             Assert.IsTrue(protectedButtons.All(x => !x.Enabled), "No protected execution button may be enabled before the host is inspected and deployed.");
+            foreach (var actionName in new[]
+                     {
+                         UiText.RunUninstall, UiText.RunGitHubUpgrade, UiText.InstallerRun,
+                         UiText.WingetRunInstall, UiText.WingetRunUninstall, UiText.WingetRunUpgrade
+                     })
+            {
+                Assert.IsTrue(protectedButtons.Any(x => x.Text == actionName),
+                    "A disabled action button must still show its action name: " + actionName);
+            }
+            Assert.IsFalse(buttons.Any(x => x.Text == "受保护宿主未部署"), "Do not replace action names with a deployment status.");
+            Assert.IsTrue(all.OfType<Label>().Count(x => x.Text == UiText.HostStateNotReady) >= 3,
+                "Installed, Winget and installer pages should each state that the protected host is not ready.");
             Assert.IsTrue(buttons.Any(x => x.Text == UiText.PreviewUninstall && !x.Enabled));
             Assert.IsTrue(buttons.Any(x => x.Text == UiText.CheckGitHub && !x.Enabled));
 
