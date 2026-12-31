@@ -212,6 +212,9 @@ namespace BulkCrapUninstaller.Forms
             _setMan.Selected.Subscribe((x, y) => splitContainerListAndMap.Panel2Collapsed = !y.NewValue, settings => settings.ShowTreeMap, this);
 
             uninstallerObjectListView.ContextMenuStrip = uninstallListContextMenuStrip;
+
+            // Additive security entry points; the original upstream uninstall/cleanup paths are not changed here.
+            InitializeProtectedUninstallIntegration();
         }
 
         protected override void OnDpiChanged(DpiChangedEventArgs e)

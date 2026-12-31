@@ -48,6 +48,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\BCU-agent.Shared\BCU-agent.Shared.csproj" />
 		<ProjectReference Include="..\KlocTools\KlocTools.csproj" />
 		<ProjectReference Include="..\NBug_custom\NBug.csproj" />
 		<ProjectReference Include="..\NetSettingBinder\NetSettingBinder.csproj" />

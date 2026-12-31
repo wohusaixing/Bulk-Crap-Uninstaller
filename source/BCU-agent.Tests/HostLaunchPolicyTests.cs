@@ -3,7 +3,7 @@
     Apache License Version 2.0
 */
 
-using BCU_agent.Gui;
+using BCU_agent.Shared;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace BCU_agent.Tests;

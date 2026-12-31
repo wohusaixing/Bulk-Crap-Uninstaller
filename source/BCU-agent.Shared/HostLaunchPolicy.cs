@@ -6,13 +6,13 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
-namespace BCU_agent.Gui;
+namespace BCU_agent.Shared;
 
 public sealed record HostReadiness(bool Ready, string Reason, string? Signer);
 
 /// <summary>
-/// Pure GUI-side eligibility and argument construction for the separate protected host. The host
-/// revalidates itself and recomputes the actual action after UAC; this is not an authorization.
+/// Pure normal-privilege UI eligibility and argument construction for the separate protected host.
+/// The host revalidates itself and recomputes the actual action after UAC; this is not an authorization.
 /// </summary>
 public static class HostLaunchPolicy
 {
@@ -82,7 +82,7 @@ public static class HostLaunchPolicy
     }
 
     /// <summary>
-    /// Builds the only Winget install intent the normal GUI may submit. The package id and exact
+    /// Builds the only Winget install intent the normal-privilege UI may submit. The package id and exact
     /// version come from a completed preview; an optional registered source name is also checked.
     /// No scope/architecture/installer-index/silent/force/arbitrary arguments are permitted.
     /// </summary>
@@ -162,7 +162,7 @@ public static class HostLaunchPolicy
     }
 
     /// <summary>
-    /// Builds the only GitHub upgrade intent the GUI may submit: exact inventory id, explicit
+    /// Builds the only GitHub upgrade intent the normal-privilege UI may submit: exact inventory id, explicit
     /// owner/repository root, exact release tag and exact .msi/.exe asset filename. The GUI never
     /// supplies a download URL or path. To keep the unquoted argument vector unambiguous, asset
     /// names accepted here are limited to safe ASCII non-whitespace characters.
