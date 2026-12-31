@@ -48,6 +48,12 @@
 > - 代理另实际从原版菜单打开“安装与升级…”并点击“检查可用更新（只读）”，真实显示 26 个可核对目标版本的可升级项且未选目标时升级按钮禁用；截图 `artifacts/ui-review/original-unigetui-single-upgrade.png`、`original-unigetui-single-upgrade-updates.png`。**原版 UI 上的真实升级点击仍未执行**（真实写验收走同一 Shared 服务方法；UI 写状态机由 fake runner 测试覆盖），需 UAC/重启的管理器升级也未验证。
 > - 全套 **310 通过，0 失败，0 跳过**（+9 单包升级服务/UI 测试）。完整重建后重新生成最终包：`BCU-Agent-Dev.zip` **151,089,239 bytes，144.1 MB，SHA256 `a2d8edf48391149c6373fff332e3e1635717512aeb154fce77e13b1001b226e1`**（sidecar 一致）；目录 758 文件（754 payload），host-publish 528、app/unigetui=87 干净官方文件；打包 exe/dll 与最终重建一致。
 
+> 进度（2026-12-31，**GitHub Actions 自动编译测试 + GitHub Release 预发布**）：
+> - 用户要求用 GitHub CI 自动编译/测试并生成可执行文件。新增 `.github/workflows/bcu-agent-ci.yml`：`windows-2022` 上还原并用完整 MSBuild 构建原版 BCU→Tests→CLI；测试前用 `Set-DisplayResolution -Width 1920 -Height 1080 -Force` 将托管 runner 从默认 1024×768 提升并校验实际 1920×1080；跑全套 **310 通过，0 失败**；发布自包含 x64 宿主；运行 `build-dev-installer.ps1 -SkipBuild`（内部从固定官方归档重建 87 文件干净 UniGetUI）生成 758 文件（754 payload）开发安装包并上传 ZIP/SHA256/README 与 TRX artifacts（保留 14 天）。Actions 均按仓库既有 SHA 固定；构建 job `contents: read`。
+> - 首次云端 run `52918214822`（commit 65e14e3b）309 通过/1 失败：`MainForm_UsesChineseListViewAndWrappedDetails_WithoutShowingWindow` 因 1024×768 屏幕把 1080 最小宽度钳制到 1022；没有降低断言，而是在 workflow 设置真实 1920×1080 桌面后 run `52918759334`（commit 1c5cafab）全绿、artifact 成功上传。随后新增 tag 发布 job（`publish-release`，仅 tag `v*-agent-dev*`，权限 `contents: write + actions: read`）：下载同 run artifact、校验 SHA256 sidecar、`gh release create --prerelease --verify-tag` 直接附加下载文件。
+> - 第一次 tag `v6.3.0-agent-dev.1` 的构建/测试全绿，但发布 job 因 `upload-artifact` 解包保留仓库相对路径而找不到扁平文件；已修复为 `find` 定位并校验，推送新 tag **`v6.3.0-agent-dev.2`**（commit `e4a3372e`）。run **`52921599359`** 全绿：构建 job 310 测试通过，发布 job 下载并校验成功，生成预发布 **https://github.com/wohusaixing/Bulk-Crap-Uninstaller/releases/tag/v6.3.0-agent-dev.2**。Release assets 可直接下载：`BCU-Agent-Dev.zip`（151,088,801 bytes，GitHub asset digest `sha256:a6cac731cae346acc436e94bfb779f22d16410550ea5c0aed9087e4d887d3737`）、`BCU-Agent-Dev.zip.sha256`（已下载复核为同一 hash）、`DEV_INSTALLER.md`。CI 日志 `CI_BUILT_ZIP_SHA256` 与 sidecar、GitHub digest 三者一致；cloud bundle 检查：758 文件/754 payload/unigetui 87。master run `52921586733` 也全绿；原有上游 `CI` 同时全绿。构建日志仅有 Node.js 20 actions 强制 Node 24 的 deprecation warning，不影响结果。
+> - 注意：本地忽略目录产物 hash `a2d8edf48391149c6373fff332e3e1635717512aeb154fce77e13b1001b226e1`（151,089,239 bytes）与 CI 产物 `a6cac731…`（151,088,801 bytes）因编译器/zip 时间戳略有差异，源码一致；对外直接分发以 GitHub Release 资产为准。两者均仍为自签名开发预发布，管理员安装/UAC/ACL/签名信任/卸载自测及原版 UI 真实点击升级仍未验证。
+
 ## P0 已交付的基础（仅作背景）
 
 - [x] 只读盘点、搜索、证据、预览 CLI/MCP（DSH 9 工具）。
