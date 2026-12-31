@@ -20,15 +20,50 @@ public static class McpServer
 
     public static async Task<int> RunAsync(AgentRuntime runtime)
     {
+        ConfigureConsoleEncoding();
+        return await ServeAsync(runtime, null, Console.In, Console.Out).ConfigureAwait(false);
+    }
+
+    /// <summary>Console MCP entry point with an injectable read-only UniGetUI backend factory.</summary>
+    public static async Task<int> RunAsync(
+        AgentRuntime runtime,
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends)
+    {
+        ConfigureConsoleEncoding();
+        return await ServeAsync(runtime, unigetuiBackends, Console.In, Console.Out).ConfigureAwait(false);
+    }
+
+    /// <summary>In-process MCP entry point for protocol tests; never binds to the real console.</summary>
+    public static Task<int> RunAsync(
+        AgentRuntime runtime,
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends,
+        TextReader input,
+        TextWriter output)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+        return ServeAsync(runtime, unigetuiBackends, input, output);
+    }
+
+    private static void ConfigureConsoleEncoding()
+    {
         try
         {
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
         }
         catch (SystemException) { }
+    }
 
+    private static async Task<int> ServeAsync(
+        AgentRuntime runtime,
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends,
+        TextReader input,
+        TextWriter output)
+    {
         string? line;
-        while ((line = await Console.In.ReadLineAsync().ConfigureAwait(false)) != null)
+        while ((line = await input.ReadLineAsync().ConfigureAwait(false)) != null)
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
@@ -39,7 +74,7 @@ public static class McpServer
             }
             catch (JsonException)
             {
-                await WriteErrorAsync(null, -32700, "Parse error").ConfigureAwait(false);
+                await WriteErrorAsync(null, -32700, "Parse error", output).ConfigureAwait(false);
                 continue;
             }
             using (document)
@@ -47,7 +82,7 @@ public static class McpServer
                 var root = document.RootElement;
                 if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("method", out var methodElement) || methodElement.ValueKind != JsonValueKind.String)
                 {
-                    await WriteErrorAsync(null, -32600, "Invalid Request").ConfigureAwait(false);
+                    await WriteErrorAsync(null, -32600, "Invalid Request", output).ConfigureAwait(false);
                     continue;
                 }
                 var hasId = root.TryGetProperty("id", out var id);
@@ -63,18 +98,18 @@ public static class McpServer
                         "initialize" => Initialize(root),
                         "ping" => new { },
                         "tools/list" => new { tools = BuildTools() },
-                        "tools/call" => await CallToolAsync(runtime, root).ConfigureAwait(false),
+                        "tools/call" => await CallToolAsync(runtime, root, unigetuiBackends).ConfigureAwait(false),
                         _ => throw new JsonRpcException(-32601, $"Method not found: {method}")
                     };
-                    await WriteResultAsync(id, result).ConfigureAwait(false);
+                    await WriteResultAsync(id, result, output).ConfigureAwait(false);
                 }
                 catch (JsonRpcException ex)
                 {
-                    await WriteErrorAsync(id, ex.Code, ex.Message).ConfigureAwait(false);
+                    await WriteErrorAsync(id, ex.Code, ex.Message, output).ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
-                    await WriteErrorAsync(id, -32603, "Internal error").ConfigureAwait(false);
+                    await WriteErrorAsync(id, -32603, "Internal error", output).ConfigureAwait(false);
                 }
             }
         }
@@ -93,11 +128,14 @@ public static class McpServer
             protocolVersion = selected,
             capabilities = new { tools = new { listChanged = false } },
             serverInfo = new { name = "bcu-agent", version = assembly.GetName().Version?.ToString() ?? "0.1.0" },
-            instructions = "Read-only Windows software inventory and preview planning for AI agents. This build has NO executor: it cannot install, uninstall, delete leftovers, or request UAC. Inventory/inspect/plan operations never modify installed software. Use the plans only for discussion; actual changes must be made manually or by a future separately approved hardened executor."
+            instructions = "Read-only Windows software inventory, preview planning and UniGetUI package discovery for AI agents. This build has NO executor: AI tools cannot install, upgrade, uninstall, delete leftovers, or request UAC. Inventory/inspect/plan and unigetui_* operations never modify installed software. UniGetUI tools are read-only discovery only; to install or upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers execute and may request UAC). Use the plans only for discussion; actual changes must be made manually or by a future separately approved hardened executor."
         };
     }
 
-    private static async Task<object> CallToolAsync(AgentRuntime runtime, JsonElement root)
+    private static async Task<object> CallToolAsync(
+        AgentRuntime runtime,
+        JsonElement root,
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends)
     {
         if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
             throw new JsonRpcException(-32602, "tools/call requires params.name");
@@ -111,7 +149,7 @@ public static class McpServer
         }
         try
         {
-            (object data, int exitCode) = await DispatchToolAsync(runtime, name, args).ConfigureAwait(false);
+            (object data, int exitCode) = await DispatchToolAsync(runtime, name, args, unigetuiBackends).ConfigureAwait(false);
             var isError = exitCode != 0;
             var text = JsonSerializer.Serialize(data, JsonDefaults.CompactOptions);
             object structured = data is JsonElement element && element.ValueKind == JsonValueKind.Object
@@ -146,7 +184,11 @@ public static class McpServer
         }
     }
 
-    private static async Task<(object Data, int ExitCode)> DispatchToolAsync(AgentRuntime runtime, string name, JsonElement args)
+    private static async Task<(object Data, int ExitCode)> DispatchToolAsync(
+        AgentRuntime runtime,
+        string name,
+        JsonElement args,
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends)
     {
         switch (name)
         {
@@ -215,8 +257,76 @@ public static class McpServer
                     throw new AgentException("INVALID_ARGUMENT", "limit must be between 1 and 500.", ExitCodes.Usage);
                 return (new { events = runtime.Audit.Tail(limit) }, 0);
             }
+            case "unigetui_list_managers":
+            {
+                EnsureUniGetUiArguments(args);
+                var tools = CreateUniGetUiTools(unigetuiBackends);
+                return (await tools.ListManagersAsync().ConfigureAwait(false), 0);
+            }
+            case "unigetui_search":
+            {
+                EnsureUniGetUiArguments(args, "manager", "query", "max_results");
+                var manager = RequiredUniGetUiString(args, "manager");
+                var query = RequiredUniGetUiString(args, "query");
+                var maxResults = OptionalInt(args, "max_results", UniGetUiAiTools.DefaultMaxResults);
+                var tools = CreateUniGetUiTools(unigetuiBackends);
+                return (await tools.SearchAsync(manager, query, maxResults).ConfigureAwait(false), 0);
+            }
+            case "unigetui_updates":
+            {
+                EnsureUniGetUiArguments(args, "manager", "refresh");
+                var manager = RequiredUniGetUiString(args, "manager");
+                var refresh = OptionalBool(args, "refresh", true);
+                var tools = CreateUniGetUiTools(unigetuiBackends);
+                return (await tools.UpdatesAsync(manager, refresh).ConfigureAwait(false), 0);
+            }
+            case "unigetui_installed":
+            {
+                EnsureUniGetUiArguments(args, "manager");
+                var manager = RequiredUniGetUiString(args, "manager");
+                var tools = CreateUniGetUiTools(unigetuiBackends);
+                return (await tools.InstalledAsync(manager).ConfigureAwait(false), 0);
+            }
             default:
                 throw new AgentException("UNKNOWN_TOOL", $"Unknown tool '{name}'.", ExitCodes.Usage);
+        }
+    }
+
+    private static UniGetUiAiTools CreateUniGetUiTools(Func<IUniGetUiReadOnlyBackend>? unigetuiBackends)
+    {
+        var backend = (unigetuiBackends ?? (() => new UniGetUiReadOnlyBackend()))()
+                      ?? throw UniGetUiAiTools.ReadFailed();
+        return new UniGetUiAiTools(backend);
+    }
+
+    private static string RequiredUniGetUiString(JsonElement args, string name)
+    {
+        try
+        {
+            return RequiredString(args, name);
+        }
+        catch (AgentException ex) when (ex.Code == "MISSING_ARGUMENT")
+        {
+            throw new AgentException(
+                "INVALID_ARGUMENT",
+                $"Missing required tool argument '{name}'.",
+                ExitCodes.Usage);
+        }
+    }
+
+    private static void EnsureUniGetUiArguments(JsonElement args, params string[] allowed)
+    {
+        if (args.ValueKind != JsonValueKind.Object)
+            return;
+        foreach (var property in args.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
+                throw new AgentException(
+                    "INVALID_ARGUMENT",
+                    $"Unknown tool argument '{property.Name}' for read-only UniGetUI tools.",
+                    ExitCodes.Usage);
+            }
         }
     }
 
@@ -232,7 +342,11 @@ public static class McpServer
             Tool("plan_file_install", "Create a PREVIEW-ONLY plan for an inspected installer artifact. Nothing is executed. allow_unsigned=true acknowledges unsigned risk for this plan preview only; it does not grant execution capability.", Schema(("artifact_id", "string"), ("arguments", "string"), ("allow_unsigned", "boolean")), required: new[] { "artifact_id" }, idempotent: false),
             Tool("plan_uninstall", "Create a PREVIEW-ONLY uninstall plan for specific application ids from the current inventory. Protected/system components and entries without an uninstaller are rejected. Nothing is uninstalled and there is no cleanup operation in this build.", Schema(("app_ids", "array"), ("quiet", "boolean")), required: new[] { "app_ids" }, idempotent: false),
             Tool("get_plan", "Read a preview plan. Does not execute anything.", Schema(("plan_id", "string")), required: new[] { "plan_id" }, readOnly: true),
-            Tool("audit_tail", "Return recent local audit events. Read-only.", Schema(("limit", "integer")), readOnly: true)
+            Tool("audit_tail", "Return recent local audit events. Read-only.", Schema(("limit", "integer")), readOnly: true),
+            Tool("unigetui_list_managers", "Read-only discovery: list bundled UniGetUI headless backend readiness/status and its package managers via status + manager list. Never installs, upgrades, uninstalls or cleans. AI has no write tool; to install or upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers may request UAC).", Schema(), readOnly: true),
+            Tool("unigetui_search", "Read-only discovery: search packages in one allowed UniGetUI manager (winget, scoop, chocolatey, npm, pip, dotnet-tool, etc.) with 1..50 results. Never installs, upgrades, uninstalls or cleans. AI has no write tool; to install or upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers may request UAC).", Schema(("manager", "string"), ("query", "string"), ("max_results", "integer")), required: new[] { "manager", "query" }, readOnly: true),
+            Tool("unigetui_updates", "Read-only discovery: list available updates for one allowed UniGetUI manager. refresh defaults to true; refresh=false skips forcing a refresh. Never applies updates and never installs, upgrades, uninstalls or cleans. AI has no write tool; to upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers may request UAC).", Schema(("manager", "string"), ("refresh", "boolean")), required: new[] { "manager" }, readOnly: true),
+            Tool("unigetui_installed", "Read-only discovery: list installed packages for one allowed UniGetUI manager. Never installs, upgrades, uninstalls or cleans. AI has no write tool; to install or upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers may request UAC).", Schema(("manager", "string")), required: new[] { "manager" }, readOnly: true)
         };
     }
 
@@ -253,6 +367,7 @@ public static class McpServer
                 destructiveHint = destructive,
                 idempotentHint = idempotent,
                 openWorldHint = name is "search_winget" or "inspect_installer" or "plan_winget_install" or "plan_file_install"
+                    or "unigetui_search" or "unigetui_updates" or "unigetui_installed"
             }
         };
     }
@@ -341,17 +456,17 @@ public static class McpServer
         return number;
     }
 
-    private static async Task WriteResultAsync(JsonElement id, object result)
+    private static async Task WriteResultAsync(JsonElement id, object result, TextWriter output)
     {
-        Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result }, JsonDefaults.CompactOptions));
-        await Console.Out.FlushAsync().ConfigureAwait(false);
+        await output.WriteLineAsync(JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result }, JsonDefaults.CompactOptions)).ConfigureAwait(false);
+        await output.FlushAsync().ConfigureAwait(false);
     }
 
-    private static async Task WriteErrorAsync(JsonElement? id, int code, string message)
+    private static async Task WriteErrorAsync(JsonElement? id, int code, string message, TextWriter output)
     {
         object? idValue = id.HasValue ? id.Value : null;
-        Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = idValue, error = new { code, message } }, JsonDefaults.CompactOptions));
-        await Console.Out.FlushAsync().ConfigureAwait(false);
+        await output.WriteLineAsync(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = idValue, error = new { code, message } }, JsonDefaults.CompactOptions)).ConfigureAwait(false);
+        await output.FlushAsync().ConfigureAwait(false);
     }
 
     private sealed class JsonRpcException : Exception

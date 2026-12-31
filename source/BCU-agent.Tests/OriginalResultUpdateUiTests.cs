@@ -5,11 +5,8 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Http;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Windows.Forms;
 using BCU_agent;
 using BCU_agent.Shared;
@@ -205,7 +202,7 @@ public sealed class OriginalResultUpdateUiTests
     {
         var app = App();
         var notMapped = App(about: "https://example.test/demo", installSource: "github");
-        var gitHub = new GitHubUpdateService(() => new HttpClient(new NeverRequestHandler(), false));
+        var gitHub = new GitHubUpdateService(new FakeGitHubLatestGateway());
 
         Assert.IsFalse((bool)InvokeStatic("OriginalGitHubUpdatePolicy", "CanCheck", null, null, false, null)!);
         Assert.IsFalse((bool)InvokeStatic("OriginalGitHubUpdatePolicy", "CanCheck", gitHub, notMapped, false, null)!);
@@ -512,8 +509,8 @@ public sealed class OriginalResultUpdateUiTests
             var starts = 0;
             var inspectCalls = 0;
             Func<HostReadiness> inspect = () => { inspectCalls++; return new HostReadiness(false, "受保护宿主尚未安装。", null); };
-            var handler = new NeverRequestHandler();
-            var gitHub = new GitHubUpdateService(() => new HttpClient(handler, false));
+            var gitHubGateway = new FakeGitHubLatestGateway();
+            var gitHub = new GitHubUpdateService(gitHubGateway);
 
             var noApp = CreateAppUpdateDialog(null, gitHub, scoop, inspect, _ => { starts++; return true; });
             using (noApp)
@@ -548,7 +545,7 @@ public sealed class OriginalResultUpdateUiTests
                 StringAssert.Contains(Field<RichTextBox>(form, "_gitHubOutput").Text, "不会请求网络");
                 StringAssert.Contains(Field<Label>(form, "_scoopHint").Text, "Scoop");
                 StringAssert.Contains(Field<RichTextBox>(form, "_scoopOutput").Text, "Scoop");
-                Assert.AreEqual(0, handler.Requests.Count);
+                Assert.AreEqual(0, gitHubGateway.Calls);
                 Assert.AreEqual(0, starts);
                 Assert.IsTrue(inspectCalls >= 2);
             }
@@ -562,22 +559,23 @@ public sealed class OriginalResultUpdateUiTests
         {
             using var temp = new TempDirectory();
             var app = App();
-            const string releaseJson = """
+            var gitHubGateway = new FakeGitHubLatestGateway
             {
-              "tag_name": "v2.0.0",
-              "name": "Demo 2.0",
-              "html_url": "https://github.com/acme/demo/releases/tag/v2.0.0",
-              "published_at": "2026-12-20T10:00:00Z",
-              "draft": false,
-              "prerelease": false,
-              "assets": [
-                {"name":"docs.zip","size":10,"browser_download_url":"https://github.com/acme/demo/releases/download/v2.0.0/docs.zip"},
-                {"name":"setup.exe","size":12345,"browser_download_url":"https://github.com/acme/demo/releases/download/v2.0.0/setup.exe"}
-              ]
-            }
-            """;
-            var handler = new StubHandler((_, _) => Task.FromResult(Json(HttpStatusCode.OK, releaseJson)));
-            var gitHub = new GitHubUpdateService(() => new HttpClient(handler, disposeHandler: false), TimeSpan.FromSeconds(5));
+                Handler = (_, _) => Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Ok(
+                    new GitHubLatestRelease(
+                        "v2.0.0",
+                        "Demo 2.0",
+                        "https://github.com/acme/demo/releases/tag/v2.0.0",
+                        DateTimeOffset.Parse("2026-12-20T10:00:00Z"),
+                        false,
+                        false,
+                        new[]
+                        {
+                            new GitHubGatewayAsset("docs.zip", 10, "https://github.com/acme/demo/releases/download/v2.0.0/docs.zip", null),
+                            new GitHubGatewayAsset("setup.exe", 12345, "https://github.com/acme/demo/releases/download/v2.0.0/setup.exe", null)
+                        })))
+            };
+            var gitHub = new GitHubUpdateService(gitHubGateway, TimeSpan.FromSeconds(5));
             var scoop = new ScoopUpdateService(Path.Combine(temp.Path, "missing-scoop"));
             var hostReady = false;
             var starts = new List<ProcessStartInfo>();
@@ -604,7 +602,7 @@ public sealed class OriginalResultUpdateUiTests
                 var check = InvokePrivate(form, "CheckGitHubAsync");
                 Assert.IsInstanceOfType<Task>(check);
                 WaitForTask((Task)check!);
-                Assert.AreEqual(1, handler.Requests.Count);
+                Assert.AreEqual(1, gitHubGateway.Calls);
                 var output = Field<RichTextBox>(form, "_gitHubOutput").Text;
                 StringAssert.Contains(output, "发现可用更新（UpdateAvailable）");
                 StringAssert.Contains(output, "版本：当前 1.2.3 → 最新发布 v2.0.0");
@@ -649,9 +647,9 @@ public sealed class OriginalResultUpdateUiTests
         {
             using var temp = new TempDirectory();
             var app = App();
-            var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var handler = new StubHandler((_, _) => gate.Task);
-            var gitHub = new GitHubUpdateService(() => new HttpClient(handler, disposeHandler: false), TimeSpan.FromSeconds(5));
+            var gate = new TaskCompletionSource<GitHubGatewayResult<GitHubLatestRelease>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gitHubGateway = new FakeGitHubLatestGateway { Handler = (_, _) => gate.Task };
+            var gitHub = new GitHubUpdateService(gitHubGateway, TimeSpan.FromSeconds(5));
             var scoop = new ScoopUpdateService(Path.Combine(temp.Path, "missing-scoop"));
             var form = CreateAppUpdateDialog(app, gitHub, scoop, Ready, _ => throw new AssertFailedException("No launch expected."));
             using (form)
@@ -666,15 +664,15 @@ public sealed class OriginalResultUpdateUiTests
                 StringAssert.Contains(Field<Label>(form, "_gitHubHint").Text, "防重入");
                 var second = (Task)InvokePrivate(form, "CheckGitHubAsync")!;
                 Assert.IsTrue(second.IsCompleted, "Reentry must return immediately without sending a second request.");
-                Assert.AreEqual(1, handler.Requests.Count);
+                Assert.AreEqual(1, gitHubGateway.Calls);
 
-                gate.SetResult(Json(HttpStatusCode.Forbidden, "{\"message\":\"rate limited\"}"));
+                gate.SetResult(GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Forbidden));
                 WaitForTask(first);
                 var output = Field<RichTextBox>(form, "_gitHubOutput").Text;
                 StringAssert.Contains(output, "未知（Unknown）");
                 StringAssert.Contains(output, "403");
                 StringAssert.Contains(output, "限流");
-                Assert.AreEqual(1, handler.Requests.Count, "Busy/reentry protection must prevent duplicate network attempts.");
+                Assert.AreEqual(1, gitHubGateway.Calls, "Busy/reentry protection must prevent duplicate network attempts.");
                 Assert.IsTrue(Field<Button>(form, "_checkGitHub").Enabled, "Buttons must return after the async check completes.");
                 Assert.IsFalse(Field<Button>(form, "_runGitHubUpgrade").Enabled, "Unknown result can never enable upgrade.");
                 StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "未知");
@@ -726,7 +724,7 @@ public sealed class OriginalResultUpdateUiTests
                 }
             }
 
-            var appForm = CreateAppUpdateDialog(App(), new GitHubUpdateService(() => new HttpClient(new NeverRequestHandler(), false)), new ScoopUpdateService(Path.Combine(temp.Path, "missing")), () => Ready(), _ => true);
+            var appForm = CreateAppUpdateDialog(App(), new GitHubUpdateService(new FakeGitHubLatestGateway()), new ScoopUpdateService(Path.Combine(temp.Path, "missing")), () => Ready(), _ => true);
             using (appForm)
             {
                 appForm.CreateControl();
@@ -1028,31 +1026,17 @@ public sealed class OriginalResultUpdateUiTests
         }
     }
 
-    private sealed class NeverRequestHandler : HttpMessageHandler
+    private sealed class FakeGitHubLatestGateway : IGitHubLatestReleaseGateway
     {
-        public List<HttpRequestMessage> Requests { get; } = new();
+        public Func<GitHubRepositoryMapping, CancellationToken, Task<GitHubGatewayResult<GitHubLatestRelease>>> Handler { get; init; } =
+            (_, _) => throw new AssertFailedException("Network must not be used in this test.");
+        public int Calls { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            throw new AssertFailedException("Network must not be used in this test.");
-    }
-
-    private sealed class StubHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
-
-        public StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) => _handler = handler;
-
-        public List<HttpRequestMessage> Requests { get; } = new();
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public Task<GitHubGatewayResult<GitHubLatestRelease>> GetLatestReleaseAsync(
+            GitHubRepositoryMapping repository, CancellationToken cancellationToken = default)
         {
-            Requests.Add(request);
-            return _handler(request, cancellationToken);
+            Calls++;
+            return Handler(repository, cancellationToken);
         }
     }
-
-    private static HttpResponseMessage Json(HttpStatusCode status, string body) => new(status)
-    {
-        Content = new StringContent(body, Encoding.UTF8, "application/json")
-    };
 }

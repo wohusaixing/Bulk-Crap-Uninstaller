@@ -69,13 +69,6 @@ function Build-Inputs {
     Invoke-Native $msbuild @($AppProject, '/t:Build', '/p:Configuration=Release', '/p:Platform=AnyCPU', '/v:minimal', '/nologo') '构建应用项目'
     if (-not (Test-Path -LiteralPath (Join-Path $BinRoot 'BCUninstaller.exe') -PathType Leaf)) { Fail '应用构建完成但未生成 BCUninstaller.exe。' }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $UniGetUiDir 'uniget.exe') -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $UniGetUiDir 'UniGetUI.exe') -PathType Leaf)) {
-        $fetch = Join-Path $PSScriptRoot 'fetch-unigetui.ps1'
-        if (-not (Test-Path -LiteralPath $fetch -PathType Leaf)) { Fail 'bin 输出缺少 unigetui，且找不到 packaging\fetch-unigetui.ps1。' }
-        Invoke-Native 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $fetch) '获取固定版本 UniGetUI 便携包'
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $UniGetUiDir 'uniget.exe') -PathType Leaf)) { Fail 'UniGetUI 便携包缺少 uniget.exe。' }
-
     Write-Step '生成自包含 x64 宿主发布（必须使用完整 VS MSBuild /t:Publish）'
     Invoke-Native $dotnet.Source @('restore', $HostProject, '-r', 'win-x64', '-p:SelfContained=true', '-p:Platform=x64') '还原宿主 x64 自包含运行时'
     if (Test-Path -LiteralPath $HostPublish) { Remove-Item -LiteralPath $HostPublish -Recurse -Force }
@@ -89,6 +82,18 @@ if ($SkipBuild) {
     Write-Step '已指定 -SkipBuild：读取现有 bin\Release\AnyCPU 与 artifacts\dev-installer\host-publish 输出。'
 } else {
     Build-Inputs
+}
+
+# Always rebuild the bundled UniGetUI backend from the pinned official archive before packaging.
+# Real headless runs write local caches, settings and session logs under bin\...\unigetui\Settings;
+# those must never be copied into an installer bundle.
+$fetchUniGetUi = Join-Path $PSScriptRoot 'fetch-unigetui.ps1'
+if (-not (Test-Path -LiteralPath $fetchUniGetUi -PathType Leaf)) { Fail '缺少 packaging\fetch-unigetui.ps1，无法重建干净的 UniGetUI 便携后端。' }
+Write-Step '从固定官方归档重建干净的 UniGetUI 便携后端（排除本机运行缓存/会话日志）'
+Invoke-Native 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $fetchUniGetUi) '重建干净的 UniGetUI 便携包'
+$unigetUiFiles = @(Get-ChildItem -LiteralPath $UniGetUiDir -Recurse -File -Force)
+if ((Test-Path -LiteralPath (Join-Path $UniGetUiDir 'Settings')) -or $unigetUiFiles.Count -ne 87) {
+    Fail "UniGetUI 便携后端不是干净的固定官方归档（文件数=$($unigetUiFiles.Count)，期望 87；Settings=$(Test-Path -LiteralPath (Join-Path $UniGetUiDir 'Settings'))）。拒绝打包本机运行状态。"
 }
 
 # -------------------- Validate existing build outputs --------------------

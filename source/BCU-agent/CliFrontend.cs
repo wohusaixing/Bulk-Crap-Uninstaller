@@ -11,6 +11,28 @@ namespace BCU_agent;
 
 public sealed class CliFrontend
 {
+    private readonly Func<IUniGetUiReadOnlyBackend> _unigetuiBackends;
+    private readonly TextWriter? _output;
+    private readonly TextWriter? _error;
+
+    public CliFrontend()
+        : this(null, null, null)
+    {
+    }
+
+    public CliFrontend(
+        Func<IUniGetUiReadOnlyBackend>? unigetuiBackends,
+        TextWriter? output = null,
+        TextWriter? error = null)
+    {
+        _unigetuiBackends = unigetuiBackends ?? (() => new UniGetUiReadOnlyBackend());
+        _output = output;
+        _error = error;
+    }
+
+    private TextWriter Output => _output ?? Console.Out;
+    private TextWriter ErrorOutput => _error ?? Console.Error;
+
     public async Task<int> RunAsync(string[] args)
     {
         try
@@ -55,7 +77,7 @@ public sealed class CliFrontend
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(ex);
+            ErrorOutput.WriteLine(ex);
             WriteResult(new CliResult
             {
                 ExitCode = ExitCodes.Internal,
@@ -69,7 +91,7 @@ public sealed class CliFrontend
         }
     }
 
-    private static async Task<CliResult> DispatchAsync(string[] args)
+    private async Task<CliResult> DispatchAsync(string[] args)
     {
         var command = args[0].ToLowerInvariant();
         var rest = args.Skip(1).ToArray();
@@ -92,6 +114,9 @@ public sealed class CliFrontend
         }
 
         var parsed = ParsedArguments.Parse(rest);
+        var unigetuiCommand = CanonicalUniGetUiCommand(command);
+        if (unigetuiCommand != null)
+            return await DispatchUniGetUiAsync(unigetuiCommand, parsed).ConfigureAwait(false);
         var rt = AgentRuntime.Create(parsed.GetOptional("dataDir"));
         switch (command)
         {
@@ -166,6 +191,87 @@ public sealed class CliFrontend
         throw new AgentException("INVALID_ARGUMENT", $"Unknown command '{command}'.", ExitCodes.Usage);
     }
 
+    private static string? CanonicalUniGetUiCommand(string command) => command switch
+    {
+        "unigetui-list-managers" or "unigetui-managers" => "unigetui-list-managers",
+        "unigetui-search" => "unigetui-search",
+        "unigetui-updates" => "unigetui-updates",
+        "unigetui-installed" => "unigetui-installed",
+        _ => null
+    };
+
+    private async Task<CliResult> DispatchUniGetUiAsync(string command, ParsedArguments parsed)
+    {
+        switch (command)
+        {
+            case "unigetui-list-managers":
+            {
+                parsed.EnsureOnly();
+                if (parsed.Has("help"))
+                    return HelpResult();
+                var tools = new UniGetUiAiTools(_unigetuiBackends());
+                return Ok(command, await tools.ListManagersAsync().ConfigureAwait(false));
+            }
+            case "unigetui-search":
+            {
+                const string usage = "unigetui-search --manager <id> --query <text> [--max-results 1..50]";
+                parsed.EnsureOnly("manager", "query", "maxResults");
+                if (parsed.Has("help"))
+                    return HelpResult();
+                var manager = RequireOption(parsed, "manager", usage);
+                var query = RequireOption(parsed, "query", usage);
+                var maxResults = parsed.GetInt("maxResults", UniGetUiAiTools.DefaultMaxResults);
+                var tools = new UniGetUiAiTools(_unigetuiBackends());
+                return Ok(command, await tools.SearchAsync(manager, query, maxResults).ConfigureAwait(false));
+            }
+            case "unigetui-updates":
+            {
+                const string usage = "unigetui-updates --manager <id> [--no-refresh | --refresh=false]";
+                parsed.EnsureOnly("manager", "refresh", "noRefresh");
+                if (parsed.Has("help"))
+                    return HelpResult();
+                var manager = RequireOption(parsed, "manager", usage);
+                var hasRefresh = parsed.IsSpecified("refresh");
+                var noRefresh = parsed.Has("noRefresh");
+                if (hasRefresh && noRefresh)
+                    throw new AgentException(
+                        "INVALID_ARGUMENT",
+                        "使用 --refresh=false 或 --no-refresh 之一，不要同时给出。",
+                        ExitCodes.Usage);
+                var refresh = hasRefresh ? parsed.Has("refresh") : !noRefresh;
+                var tools = new UniGetUiAiTools(_unigetuiBackends());
+                return Ok(command, await tools.UpdatesAsync(manager, refresh).ConfigureAwait(false));
+            }
+            case "unigetui-installed":
+            {
+                const string usage = "unigetui-installed --manager <id>";
+                parsed.EnsureOnly("manager");
+                if (parsed.Has("help"))
+                    return HelpResult();
+                var manager = RequireOption(parsed, "manager", usage);
+                var tools = new UniGetUiAiTools(_unigetuiBackends());
+                return Ok(command, await tools.InstalledAsync(manager).ConfigureAwait(false));
+            }
+            default:
+                throw new AgentException("INVALID_ARGUMENT", $"Unknown UniGetUI command '{command}'.", ExitCodes.Usage);
+        }
+    }
+
+    private static string RequireOption(ParsedArguments parsed, string key, string usage)
+    {
+        try
+        {
+            return parsed.Get(key);
+        }
+        catch (AgentException ex) when (ex.Code == "MISSING_OPTION")
+        {
+            throw new AgentException(
+                "INVALID_ARGUMENT",
+                $"缺少必填选项 --{key}。Usage: bcu-agent {usage}",
+                ExitCodes.Usage);
+        }
+    }
+
     private static async Task<CliResult> PlanWingetAsync(AgentRuntime runtime, ParsedArguments options)
     {
         options.EnsureOnly("id", "source", "version", "scope", "quiet");
@@ -207,10 +313,11 @@ public sealed class CliFrontend
         var help = new
         {
             name = "bcu-agent",
-            summary = "Machine-readable read-only planning interface over BCU UninstallTools and winget. This build has no executor and never changes installed software.",
+            summary = "Machine-readable read-only planning and discovery interface over BCU UninstallTools, winget and the bundled UniGetUI headless backend. This build has no executor; AI tools never install, upgrade, uninstall or clean software.",
             workflow = new[]
             {
-                "Read-only: inventory / app / winget-search / inspect-installer",
+                "Read-only: inventory / app / winget-search / inspect-installer / unigetui-list-managers / unigetui-search / unigetui-updates / unigetui-installed",
+                "UniGetUI discovery is read-only only. AI has no install or upgrade tool; to install or upgrade, ask the user to confirm in the original BCU window: 安全工具 → 安装与升级… (UniGetUI/official managers perform the operation and may request UAC).",
                 "Create a preview plan and show its id and preview to the user: plan winget|file|uninstall",
                 "There is no apply, UAC worker, installer/uninstaller execution, or leftover deletion in this build.",
                 "Use get-plan and audit to review local evidence. Real system changes remain manual until a separately approved hardened executor exists."
@@ -221,6 +328,10 @@ public sealed class CliFrontend
                 ["app"] = "--id APP_ID",
                 ["winget-search"] = "--query text  (raw Winget evidence; not yet structured package records)",
                 ["inspect-installer"] = "[--url HTTPS_URL --source-kind github|vendor | --file LOCAL_PATH] [--expected-sha256 hex64]",
+                ["unigetui-list-managers"] = "(no options; alias: unigetui-managers) List bundled UniGetUI backend readiness and package managers. Read-only discovery.",
+                ["unigetui-search"] = "--manager <id> --query <text> [--max-results 1..50] (default 10; --maxResults accepted). Read-only package search through one official UniGetUI manager.",
+                ["unigetui-updates"] = "--manager <id> [--no-refresh | --refresh=false] (default refresh=true). Read-only list of available updates; never applies, installs or upgrades them.",
+                ["unigetui-installed"] = "--manager <id>. Read-only installed package list through one official UniGetUI manager.",
                 ["plan winget"] = "--id PACKAGE_ID [--source winget] [--version V] [--scope user|machine] [--quiet]",
                 ["plan file"] = "--artifact inst-xxxxxxxxxxxxxxxx [--args \"...\"] [--allow-unsigned]",
                 ["plan uninstall"] = "--app APP_ID [--app APP_ID ...] [--quiet]",
@@ -244,8 +355,8 @@ public sealed class CliFrontend
         return Ok("help", help);
     }
 
-    private static void WriteResult(CliResult result)
+    private void WriteResult(CliResult result)
     {
-        Console.WriteLine(JsonSerializer.Serialize(result.Envelope, JsonDefaults.Options));
+        Output.WriteLine(JsonSerializer.Serialize(result.Envelope, JsonDefaults.Options));
     }
 }

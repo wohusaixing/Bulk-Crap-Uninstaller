@@ -112,14 +112,9 @@ public static class HostRuntimeGuard
         if (!IsTrustedPrincipal(owner))
             throw new HostSecurityException("UNTRUSTED_OWNER", "A protected path is not owned by SYSTEM, Administrators, or TrustedInstaller.");
 
-        const FileSystemRights writeLike = FileSystemRights.WriteData | FileSystemRights.AppendData
-            | FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes
-            | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
-            | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership
-            | FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl;
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
-            if (rule.AccessControlType != AccessControlType.Allow || (rule.FileSystemRights & writeLike) == 0)
+            if (rule.AccessControlType != AccessControlType.Allow || !IsWriteLikeRights(rule.FileSystemRights))
                 continue;
             var sid = rule.IdentityReference as SecurityIdentifier;
             if (IsTrustedPrincipal(sid) || sid?.Equals(new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null)) == true)
@@ -129,6 +124,20 @@ public static class HostRuntimeGuard
                 continue;
             throw new HostSecurityException("UNTRUSTED_ACL", "A protected path permits a non-administrator to modify it: " + sid);
         }
+    }
+
+    /// <summary>
+    /// Classifies file-system rights using only atomic write-like bits. Read/execute and
+    /// Synchronize are not write-like; Modify/FullControl are detected through their atomic bits.
+    /// </summary>
+    public static bool IsWriteLikeRights(FileSystemRights rights)
+    {
+        const FileSystemRights writeLike = FileSystemRights.WriteData | FileSystemRights.AppendData
+            | FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes
+            | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership
+            | FileSystemRights.Write;
+        return (rights & writeLike) != 0;
     }
 
     private static bool IsTrustedPrincipal(SecurityIdentifier? sid)

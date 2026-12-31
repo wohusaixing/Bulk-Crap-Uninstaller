@@ -61,9 +61,15 @@ public sealed class GitHubOctokitIntegrationTests
     public void DefaultConstructors_UseOfficialOctokitGateway()
     {
         var update = new GitHubUpdateService();
-        var gatewayField = typeof(GitHubUpdateService).GetField("_octokitGateway", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.IsNotNull(gatewayField);
-        Assert.IsInstanceOfType(gatewayField!.GetValue(update), typeof(OctokitGitHubGateway));
+        var latestField = typeof(GitHubUpdateService).GetField("_latestGateway", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(latestField);
+        Assert.IsInstanceOfType(latestField!.GetValue(update), typeof(OctokitGitHubGateway));
+        var exactField = typeof(GitHubUpdateService).GetField("_exactGateway", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(exactField);
+        Assert.IsInstanceOfType(exactField!.GetValue(update), typeof(OctokitGitHubGateway));
+        Assert.IsTrue(typeof(IGitHubExactReleaseGateway).IsAssignableFrom(typeof(OctokitGitHubGateway)));
+        Assert.IsTrue(typeof(IGitHubLatestReleaseGateway).IsAssignableFrom(typeof(OctokitGitHubGateway)));
+        Assert.IsTrue(typeof(IGitHubRepositorySearchGateway).IsAssignableFrom(typeof(OctokitGitHubGateway)));
 
         var search = new GitHubRepositorySearchService();
         var searchField = typeof(GitHubRepositorySearchService).GetField("_gateway", BindingFlags.Instance | BindingFlags.NonPublic);

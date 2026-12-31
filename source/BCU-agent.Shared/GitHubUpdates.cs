@@ -3,10 +3,7 @@
     Apache License Version 2.0
 */
 
-using System.Net;
-using System.Net.Http.Headers;
-using System.Text;
-using System.Text.Json;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace BCU_agent;
@@ -154,30 +151,39 @@ public static class GitHubReleaseVersion
 /// </summary>
 public sealed class GitHubUpdateService
 {
-    public const int MaximumResponseCharacters = 2_000_000;
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
     private static readonly Regex OwnerPattern = new("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex RepoPattern = new("^[A-Za-z0-9._-]{1,100}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private readonly Func<HttpClient> _clientFactory;
-    private readonly IGitHubLatestReleaseGateway? _octokitGateway;
+    private const string TagMismatchDetail = "TAG_MISMATCH";
+    private readonly IGitHubLatestReleaseGateway _latestGateway;
+    private readonly IGitHubExactReleaseGateway? _exactGateway;
     private readonly TimeSpan _timeout;
 
     /// <summary>
-    /// Without a custom HttpClient factory, read-only latest-release checks use the official
-    /// Octokit.NET gateway. Legacy injected fake HTTP handlers remain supported for existing tests.
+    /// Production constructor: all latest-release and exact-tag queries go through official
+    /// Octokit.NET. There is no hand-written HTTP fallback.
     /// </summary>
-    public GitHubUpdateService(Func<HttpClient>? httpClientFactory = null, TimeSpan? timeout = null)
+    public GitHubUpdateService()
+        : this(new OctokitGitHubGateway())
     {
-        _clientFactory = httpClientFactory ?? CreateClient;
-        _octokitGateway = httpClientFactory == null ? new OctokitGitHubGateway() : null;
+    }
+
+    /// <summary>
+    /// Uses one injected typed gateway. If it also implements <see cref="IGitHubExactReleaseGateway"/>,
+    /// exact-tag lookups use it; otherwise exact-tag lookups fail explicitly without any raw fallback.
+    /// </summary>
+    public GitHubUpdateService(IGitHubLatestReleaseGateway gateway, TimeSpan? timeout = null)
+    {
+        _latestGateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
+        _exactGateway = gateway as IGitHubExactReleaseGateway;
         _timeout = timeout ?? DefaultTimeout;
     }
 
-    /// <summary>Uses an injected typed GitHub gateway (production Octokit or a test fake).</summary>
-    public GitHubUpdateService(IGitHubLatestReleaseGateway gateway, TimeSpan? timeout = null)
+    /// <summary>Uses separate injected latest-release and exact-tag typed gateways.</summary>
+    public GitHubUpdateService(IGitHubLatestReleaseGateway latestGateway, IGitHubExactReleaseGateway exactGateway, TimeSpan? timeout = null)
     {
-        _octokitGateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
-        _clientFactory = CreateClient;
+        _latestGateway = latestGateway ?? throw new ArgumentNullException(nameof(latestGateway));
+        _exactGateway = exactGateway ?? throw new ArgumentNullException(nameof(exactGateway));
         _timeout = timeout ?? DefaultTimeout;
     }
 
@@ -246,121 +252,20 @@ public sealed class GitHubUpdateService
         if (!GitHubReleaseVersion.TryCompare(installedRaw, installedRaw, out _))
             return Unknown(repository, installedRaw, "Installed version is not a reliably comparable numeric release version.");
 
-        if (_octokitGateway != null)
-            return await CheckWithOctokitAsync(repository, installedRaw, cancellationToken).ConfigureAwait(false);
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_timeout);
-        var token = timeout.Token;
-        try
-        {
-            using var client = _clientFactory();
-            var api = new Uri($"https://api.github.com/repos/{repository.Owner}/{repository.Repository}/releases/latest");
-            using var request = new HttpRequestMessage(HttpMethod.Get, api);
-            request.Headers.UserAgent.ParseAdd("BCU-agent/0.1");
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.Forbidden)
-                return Unknown(repository, installedRaw, "GitHub API returned 403 (rate limit or access forbidden).");
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                return Unknown(repository, installedRaw, "GitHub API returned 404 (repository or release not found).");
-            if (!response.IsSuccessStatusCode)
-                return Unknown(repository, installedRaw, $"GitHub API returned HTTP {(int)response.StatusCode}; redirects are not followed for this check.");
-            if (response.Content.Headers.ContentLength is > MaximumResponseCharacters)
-                return Unknown(repository, installedRaw, "GitHub API response exceeded the read-only size limit.");
-            string body;
-            await using (var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-            {
-                var buffer = new char[8192];
-                var sb = new StringBuilder();
-                int read;
-                while ((read = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
-                {
-                    if (sb.Length + read > MaximumResponseCharacters)
-                        return Unknown(repository, installedRaw, "GitHub API response exceeded the read-only size limit.");
-                    sb.Append(buffer, 0, read);
-                }
-                body = sb.ToString();
-            }
-            using var document = JsonDocument.Parse(body);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return Unknown(repository, installedRaw, "GitHub API returned a non-object JSON response.");
-            var tag = OptionalString(root, "tag_name");
-            var name = OptionalString(root, "name");
-            var htmlUrl = OptionalString(root, "html_url");
-            var publishedRaw = OptionalString(root, "published_at");
-            var isDraft = OptionalBool(root, "draft");
-            var isPrerelease = OptionalBool(root, "prerelease");
-            if (isDraft == true)
-                return new GitHubUpdateResult { Status = GitHubUpdateStatus.Unknown, Reason = "Latest release is marked draft; no update conclusion.", Repository = repository, InstalledVersion = installedRaw, LatestVersion = tag, ReleaseName = name, IsDraft = true, IsPrerelease = isPrerelease };
-            if (isPrerelease == true)
-                return new GitHubUpdateResult { Status = GitHubUpdateStatus.Unknown, Reason = "Latest release is marked prerelease; no stable update conclusion.", Repository = repository, InstalledVersion = installedRaw, LatestVersion = tag, ReleaseName = name, IsDraft = false, IsPrerelease = true };
-            if (string.IsNullOrWhiteSpace(tag))
-                return Unknown(repository, installedRaw, "GitHub release JSON has no tag_name.");
-            if (!GitHubReleaseVersion.TryCompare(tag, installedRaw, out var comparison))
-                return new GitHubUpdateResult { Status = GitHubUpdateStatus.Unknown, Reason = "Latest release tag or installed version is not reliably comparable.", Repository = repository, InstalledVersion = installedRaw, LatestVersion = tag.Trim(), ReleaseName = name, IsDraft = isDraft, IsPrerelease = isPrerelease };
-            var assets = ParseAssets(root, repository);
-            var releaseUrl = SanitizeReleaseUrl(htmlUrl, repository);
-            DateTimeOffset? publishedAt = DateTimeOffset.TryParse(publishedRaw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var dt) ? dt : null;
-            var status = comparison > 0 ? GitHubUpdateStatus.UpdateAvailable : GitHubUpdateStatus.UpToDate;
-            return new GitHubUpdateResult
-            {
-                Status = status,
-                Reason = comparison > 0
-                    ? "GitHub's latest stable release tag is newer than the installed version."
-                    : "Installed version is equal to or newer than GitHub's latest stable release tag.",
-                Repository = repository,
-                InstalledVersion = installedRaw,
-                LatestVersion = tag.Trim(),
-                ReleaseName = name,
-                ReleaseUrl = releaseUrl,
-                PublishedAtUtc = publishedAt,
-                IsPrerelease = isPrerelease,
-                IsDraft = isDraft,
-                Assets = assets
-            };
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return Unknown(repository, installedRaw, "The GitHub update check was cancelled.");
-        }
-        catch (OperationCanceledException)
-        {
-            return Unknown(repository, installedRaw, "The GitHub update check timed out.");
-        }
-        catch (HttpRequestException ex)
-        {
-            return Unknown(repository, installedRaw, "GitHub API request failed (" + ex.GetType().Name + ").");
-        }
-        catch (JsonException)
-        {
-            return Unknown(repository, installedRaw, "GitHub API returned malformed or unexpected JSON.");
-        }
-        catch (IOException)
-        {
-            return Unknown(repository, installedRaw, "The GitHub API response could not be read.");
-        }
-        catch (Exception)
-        {
-            return Unknown(repository, installedRaw, "The GitHub update check returned an unknown result.");
-        }
+        return await CheckWithGatewayAsync(repository, installedRaw, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<GitHubUpdateResult> CheckWithOctokitAsync(
+    private async Task<GitHubUpdateResult> CheckWithGatewayAsync(
         GitHubRepositoryMapping repository, string installedRaw, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeout);
         try
         {
-            var response = await _octokitGateway!.GetLatestReleaseAsync(repository, timeout.Token).ConfigureAwait(false);
+            var response = await _latestGateway.GetLatestReleaseAsync(repository, timeout.Token).ConfigureAwait(false);
             if (!response.Succeeded || response.Value == null)
             {
-                var reason = GitHubRepositorySearchService.MapFailure(response.Failure, cancellationToken.IsCancellationRequested);
-                return Unknown(repository, installedRaw, reason);
+                return Unknown(repository, installedRaw, MapLatestFailure(response, cancellationToken.IsCancellationRequested));
             }
             var release = response.Value;
             var tag = release.TagName?.Trim();
@@ -407,9 +312,6 @@ public sealed class GitHubUpdateService
                     ReleaseName = name
                 };
             }
-            var assets = release.Assets
-                .Select(a => new GitHubReleaseAsset(a.Name, a.Size, a.BrowserDownloadUrl, a.DigestSha256))
-                .ToList();
             return new GitHubUpdateResult
             {
                 Status = comparison > 0 ? GitHubUpdateStatus.UpdateAvailable : GitHubUpdateStatus.UpToDate,
@@ -420,11 +322,11 @@ public sealed class GitHubUpdateService
                 InstalledVersion = installedRaw,
                 LatestVersion = tag,
                 ReleaseName = name,
-                ReleaseUrl = release.HtmlUrl,
+                ReleaseUrl = GitHubReleaseEvidencePolicy.SanitizeReleaseUrl(release.HtmlUrl, repository),
                 PublishedAtUtc = release.PublishedAt,
                 IsDraft = false,
                 IsPrerelease = false,
-                Assets = assets
+                Assets = MapAssets(release.Assets)
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -442,8 +344,11 @@ public sealed class GitHubUpdateService
     }
 
     /// <summary>
-    /// Fetches one exact release tag from the public GitHub API. This is still read-only and never
-    /// downloads an asset. Draft/prerelease markers are returned rather than silently accepted.
+    /// Fetches one exact release tag through the injected typed gateway (production: official
+    /// Octokit.NET). Still read-only and never downloads an asset. Draft/prerelease markers are
+    /// returned rather than silently accepted. Octokit 14 does not expose GitHub's publisher digest
+    /// property, so mapped assets have DigestSha256 = null; the host retains its existing warning
+    /// and relies on host-computed SHA256, declared asset size and mandatory valid Authenticode.
     /// </summary>
     public async Task<GitHubReleaseDetailsResult> GetReleaseByTagAsync(GitHubRepositoryMapping repository, string tag, CancellationToken cancellationToken = default)
     {
@@ -452,67 +357,35 @@ public sealed class GitHubUpdateService
         if (string.IsNullOrWhiteSpace(tag))
             return ReleaseFailed(repository, null, "A release tag is required.");
         tag = tag.Trim();
+        if (_exactGateway == null)
+            return ReleaseFailed(repository, tag, "Exact GitHub release lookup is unavailable: the configured gateway does not implement exact-tag queries.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeout);
-        var token = timeout.Token;
         try
         {
-            using var client = _clientFactory();
-            var api = new Uri($"https://api.github.com/repos/{Uri.EscapeDataString(repository.Owner)}/{Uri.EscapeDataString(repository.Repository)}/releases/tags/{Uri.EscapeDataString(tag)}");
-            using var request = new HttpRequestMessage(HttpMethod.Get, api);
-            request.Headers.UserAgent.ParseAdd("BCU-agent/0.1");
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.Forbidden)
-                return ReleaseFailed(repository, tag, "GitHub API returned 403 (rate limit or access forbidden).");
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                return ReleaseFailed(repository, tag, "GitHub API returned 404 (release tag not found).");
-            if (!response.IsSuccessStatusCode)
-                return ReleaseFailed(repository, tag, $"GitHub API returned HTTP {(int)response.StatusCode}; redirects are not followed.");
-            if (response.Content.Headers.ContentLength is > MaximumResponseCharacters)
-                return ReleaseFailed(repository, tag, "GitHub API response exceeded the release metadata size limit.");
-            string body;
-            await using (var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-            {
-                var buffer = new char[8192];
-                var sb = new StringBuilder();
-                int read;
-                while ((read = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
-                {
-                    if (sb.Length + read > MaximumResponseCharacters)
-                        return ReleaseFailed(repository, tag, "GitHub API response exceeded the release metadata size limit.");
-                    sb.Append(buffer, 0, read);
-                }
-                body = sb.ToString();
-            }
-            using var document = JsonDocument.Parse(body);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return ReleaseFailed(repository, tag, "GitHub API returned a non-object JSON response.");
-            var actualTag = OptionalString(root, "tag_name")?.Trim();
-            var name = OptionalString(root, "name");
-            var htmlUrl = SanitizeReleaseUrl(OptionalString(root, "html_url"), repository);
-            var publishedRaw = OptionalString(root, "published_at");
-            var isDraft = OptionalBool(root, "draft") == true;
-            var isPrerelease = OptionalBool(root, "prerelease") == true;
+            var response = await _exactGateway.GetReleaseByTagAsync(repository, tag, timeout.Token).ConfigureAwait(false);
+            if (!response.Succeeded || response.Value == null)
+                return ReleaseFailed(repository, tag, MapExactFailure(response, cancellationToken.IsCancellationRequested));
+            var release = response.Value;
+            var actualTag = release.TagName?.Trim();
             if (!string.Equals(actualTag, tag, StringComparison.Ordinal))
                 return ReleaseFailed(repository, tag, "GitHub returned a different release tag than requested.");
-            var assets = ParseAssets(root, repository);
-            DateTimeOffset? publishedAt = DateTimeOffset.TryParse(publishedRaw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var dt) ? dt : null;
             return new GitHubReleaseDetailsResult
             {
                 Succeeded = true,
-                Reason = isDraft ? "Release is marked draft." : isPrerelease ? "Release is marked prerelease." : "Exact release metadata retrieved.",
+                Reason = release.Draft
+                    ? "Release is marked draft."
+                    : release.Prerelease
+                        ? "Release is marked prerelease."
+                        : "Exact release metadata retrieved through Octokit.NET (Octokit 14 does not expose publisher digest).",
                 Repository = repository,
                 Tag = actualTag,
-                ReleaseName = name,
-                ReleaseUrl = htmlUrl,
-                PublishedAtUtc = publishedAt,
-                IsDraft = isDraft,
-                IsPrerelease = isPrerelease,
-                Assets = assets
+                ReleaseName = release.Name,
+                ReleaseUrl = GitHubReleaseEvidencePolicy.SanitizeReleaseUrl(release.HtmlUrl, repository),
+                PublishedAtUtc = release.PublishedAt,
+                IsDraft = release.Draft,
+                IsPrerelease = release.Prerelease,
+                Assets = MapAssets(release.Assets)
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -523,72 +396,70 @@ public sealed class GitHubUpdateService
         {
             return ReleaseFailed(repository, tag, "The GitHub release lookup timed out.");
         }
-        catch (HttpRequestException ex)
-        {
-            return ReleaseFailed(repository, tag, "GitHub API request failed (" + ex.GetType().Name + ").");
-        }
-        catch (JsonException)
-        {
-            return ReleaseFailed(repository, tag, "GitHub API returned malformed or unexpected JSON.");
-        }
-        catch (IOException)
-        {
-            return ReleaseFailed(repository, tag, "The GitHub API response could not be read.");
-        }
         catch (Exception)
         {
             return ReleaseFailed(repository, tag, "The GitHub release lookup returned an unknown result.");
         }
     }
 
-    private static List<GitHubReleaseAsset> ParseAssets(JsonElement root, GitHubRepositoryMapping repository)
+    private static List<GitHubReleaseAsset> MapAssets(IReadOnlyList<GitHubGatewayAsset>? assets)
     {
-        var assets = new List<GitHubReleaseAsset>();
-        if (!root.TryGetProperty("assets", out var array) || array.ValueKind != JsonValueKind.Array)
-            return assets;
-        foreach (var item in array.EnumerateArray())
+        var mapped = new List<GitHubReleaseAsset>();
+        if (assets == null)
+            return mapped;
+        foreach (var asset in assets)
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            var name = OptionalString(item, "name");
-            var url = OptionalString(item, "browser_download_url");
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url)) continue;
-            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !IsGitHubAssetHost(uri.Host))
+            if (string.IsNullOrWhiteSpace(asset.Name)) continue;
+            // Recheck the evidence rule even when the gateway is injected: only HTTPS GitHub asset
+            // hosts are presented. DigestSha256 is null for the production Octokit gateway.
+            if (!GitHubReleaseEvidencePolicy.TryNormalizeAssetDownloadUrl(asset.BrowserDownloadUrl, out var normalizedUrl))
                 continue;
-            var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.Number && sizeEl.TryGetInt64(out var n) && n >= 0 ? n : 0L;
-            string? digest = null;
-            if (item.TryGetProperty("digest", out var digestEl) && digestEl.ValueKind == JsonValueKind.String)
-            {
-                var rawDigest = digestEl.GetString();
-                if (!string.IsNullOrWhiteSpace(rawDigest))
-                {
-                    if (!TryNormalizeSha256Digest(rawDigest, out digest))
-                        continue; // malformed publisher digest: do not present this asset as verified evidence
-                }
-            }
-            assets.Add(new GitHubReleaseAsset(name.Trim(), size, uri.AbsoluteUri, digest));
+            mapped.Add(new GitHubReleaseAsset(asset.Name.Trim(), asset.Size, normalizedUrl, asset.DigestSha256));
         }
-        return assets;
+        return mapped;
     }
 
-    private static string? SanitizeReleaseUrl(string? raw, GitHubRepositoryMapping repository)
+    private static string MapLatestFailure(GitHubGatewayResult<GitHubLatestRelease> response, bool externallyCancelled)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
-        if (!uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) && !uri.Host.Equals("www.github.com", StringComparison.OrdinalIgnoreCase)) return null;
-        if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return null;
-        var prefix = $"/{repository.Owner}/{repository.Repository}/releases/";
-        return uri.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? uri.AbsoluteUri : null;
+        if (response.Failure == GitHubGatewayFailure.Cancelled)
+            return externallyCancelled ? "The GitHub update check was cancelled." : "The GitHub update check timed out.";
+        return response.Failure switch
+        {
+            GitHubGatewayFailure.RateLimited or GitHubGatewayFailure.Forbidden => "GitHub API returned 403 (rate limit or access forbidden).",
+            GitHubGatewayFailure.NotFound => "GitHub API returned 404 (repository or release not found).",
+            GitHubGatewayFailure.Network => "GitHub API request failed (HttpRequestException).",
+            GitHubGatewayFailure.ApiError => ApiFailureReason(response.Detail, "redirects are not followed for this check."),
+            _ => "The GitHub update check returned an unknown result."
+        };
     }
 
-    private static bool IsGitHubAssetHost(string host) =>
-        host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase)
-        || host.Equals("githubusercontent.com", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    private static string MapExactFailure(GitHubGatewayResult<GitHubLatestRelease> response, bool externallyCancelled)
+    {
+        if (response.Failure == GitHubGatewayFailure.ApiError && string.Equals(response.Detail, TagMismatchDetail, StringComparison.Ordinal))
+            return "GitHub returned a different release tag than requested.";
+        if (response.Failure == GitHubGatewayFailure.Cancelled)
+            return externallyCancelled ? "The GitHub release lookup was cancelled." : "The GitHub release lookup timed out.";
+        return response.Failure switch
+        {
+            GitHubGatewayFailure.RateLimited or GitHubGatewayFailure.Forbidden => "GitHub API returned 403 (rate limit or access forbidden).",
+            GitHubGatewayFailure.NotFound => "GitHub API returned 404 (release tag not found).",
+            GitHubGatewayFailure.Network => "GitHub API request failed (HttpRequestException).",
+            GitHubGatewayFailure.ApiError => ApiFailureReason(response.Detail, "redirects are not followed."),
+            _ => "The GitHub release lookup returned an unknown result."
+        };
+    }
 
-    private static string? OptionalString(JsonElement obj, string name) =>
-        obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static bool? OptionalBool(JsonElement obj, string name) =>
-        obj.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+    private static string ApiFailureReason(string? detail, string redirectNote)
+    {
+        const string prefix = "GitHub API ";
+        if (!string.IsNullOrWhiteSpace(detail) && detail.StartsWith(prefix, StringComparison.Ordinal)
+            && int.TryParse(detail[prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var statusCode)
+            && statusCode is >= 100 and <= 599)
+        {
+            return $"GitHub API returned HTTP {statusCode}; {redirectNote}";
+        }
+        return "GitHub API request failed (" + (string.IsNullOrWhiteSpace(detail) ? "ApiException" : detail) + ").";
+    }
 
     private static GitHubUpdateResult Unknown(GitHubRepositoryMapping? repository, string? installedRaw, string reason) =>
         new() { Status = GitHubUpdateStatus.Unknown, Reason = reason, Repository = repository, InstalledVersion = installedRaw };
@@ -596,7 +467,11 @@ public sealed class GitHubUpdateService
     private static GitHubReleaseDetailsResult ReleaseFailed(GitHubRepositoryMapping? repository, string? tag, string reason) =>
         new() { Succeeded = false, Reason = reason, Repository = repository, Tag = tag };
 
-    /// <summary>Accepts only a "sha256:" prefixed 64-hex GitHub asset digest; returns lowercase hex.</summary>
+    /// <summary>
+    /// Pure format validator for a "sha256:" prefixed 64-hex digest, retained for compatibility and
+    /// tests. Production Octokit 14 release metadata does not expose this field, so it is not used
+    /// to fabricate a publisher digest.
+    /// </summary>
     public static bool TryNormalizeSha256Digest(string? raw, out string? normalized)
     {
         normalized = null;
@@ -607,12 +482,5 @@ public sealed class GitHubUpdateService
         if (hex.Length != 64 || hex.Any(c => !Uri.IsHexDigit(c))) return false;
         normalized = hex.ToLowerInvariant();
         return true;
-    }
-
-    private static HttpClient CreateClient()
-    {
-        var proxy = SystemProxyResolver.GetCurrentProxy();
-        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseProxy = proxy != null, Proxy = proxy };
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 }

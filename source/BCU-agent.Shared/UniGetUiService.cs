@@ -223,7 +223,7 @@ public sealed class UniGetUiService
         if (!IsSupportedManagerId(managerId))
             return ReadFail<IReadOnlyList<UniGetUiPackageInfo>>("不支持的 UniGetUI 管理器 ID。", string.Empty);
         var run = await RunJsonAsync(new[] { "package", "installed", "--manager", managerId }, InstalledTimeout, cancellationToken).ConfigureAwait(false);
-        return ParsePackages(run);
+        return ParsePackages(run, "packages");
     }
 
     public async Task<UniGetUiReadResult<IReadOnlyList<UniGetUiPackageInfo>>> GetUpdatesAsync(
@@ -234,7 +234,7 @@ public sealed class UniGetUiService
         var args = new List<string> { "package", "updates", "--manager", managerId };
         if (refresh) args.Add("--refresh");
         var run = await RunJsonAsync(args, UpdatesTimeout, cancellationToken).ConfigureAwait(false);
-        return ParsePackages(run);
+        return ParsePackages(run, "updates");
     }
 
     public async Task<UniGetUiReadResult<IReadOnlyList<UniGetUiPackageInfo>>> SearchAsync(
@@ -251,7 +251,7 @@ public sealed class UniGetUiService
             "package", "search", "--manager", managerId, "--query", normalized, "--max-results",
             maxResults.ToString(CultureInfo.InvariantCulture)
         }, SearchTimeout, cancellationToken).ConfigureAwait(false);
-        return ParsePackages(run);
+        return ParsePackages(run, "packages");
     }
 
     /// <summary>
@@ -412,13 +412,13 @@ public sealed class UniGetUiService
         return Clip(first + "\r\n[回读]\r\n" + second);
     }
 
-    private UniGetUiReadResult<IReadOnlyList<UniGetUiPackageInfo>> ParsePackages(JsonRun run)
+    private UniGetUiReadResult<IReadOnlyList<UniGetUiPackageInfo>> ParsePackages(JsonRun run, string arrayProperty)
     {
         if (!run.Success || run.Document == null)
             return ReadFail<IReadOnlyList<UniGetUiPackageInfo>>(run.Error, run.RawOutput);
         using var doc = run.Document;
-        if (!doc.RootElement.TryGetProperty("packages", out var array) || array.ValueKind != JsonValueKind.Array)
-            return ReadFail<IReadOnlyList<UniGetUiPackageInfo>>("UniGetUI 返回值缺少 packages 列表。", run.RawOutput);
+        if (!doc.RootElement.TryGetProperty(arrayProperty, out var array) || array.ValueKind != JsonValueKind.Array)
+            return ReadFail<IReadOnlyList<UniGetUiPackageInfo>>($"UniGetUI 返回值缺少 {arrayProperty} 列表。", run.RawOutput);
         var packages = new List<UniGetUiPackageInfo>();
         foreach (var item in array.EnumerateArray())
         {

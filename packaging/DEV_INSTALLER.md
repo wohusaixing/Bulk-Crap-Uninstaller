@@ -7,6 +7,8 @@
 > 只能在**一次性虚拟机（VM）**或你明确拥有并授权用于测试的电脑上运行。
 > 不要在生产经营机、日常主力机或他人的电脑上运行，也不要把测试根证书或自签私钥带出测试环境。
 > 正式分发必须改为受信任的正式代码签名（例如 SignPath Foundation 或 Certum Open Source 代码签名证书），届时替换签名步骤和证书信任策略；自签根绝不能被静默安装到普通用户电脑。
+>
+> **管理员 PowerShell 必须是 64 位。** 32 位 PowerShell / x86 ISE 会把 `Program Files` 解析成 `Program Files (x86)`，安装器会明确拒绝；脚本不会自动提权。请从开始菜单搜索“Windows PowerShell”，右键“以管理员身份运行”。从“应用和功能”启动的卸载项由注册表命令自行请求 UAC。
 
 ## 1. 这个包解决什么
 
@@ -15,16 +17,16 @@
 - 原版 BCUninstaller（框架依赖 .NET 8 Desktop Runtime）+ 上游运行依赖/资源 + 官方便携 UniGetUI（含 MIT `LICENSE` 与 `THIRD-PARTY-NOTICES.txt`）。
 - `bcu-agent-host` 自包含 x64 发布（含运行时），安装到受保护目录。
 - 自签名测试代码证书的创建、信任、签名、记录与卸载清理。
-- `Program Files\BCU Agent\host` 与 `ProgramData\BCU Agent` 的 owner/ACL 收紧，与宿主启动守卫对齐。
+- `%ProgramFiles%\BCU Agent`（含宿主、受保护卸载脚本）与 `%ProgramData%\BCU Agent` 的**全新受保护 DACL/owner**，与宿主启动守卫对齐并更严格。
+- 保护管理员卸载路径：`UninstallString` 与 marker 都指向管理员保护目录内的 `uninstall.ps1`，不指向用户可写的 LocalAppData；注册表命令在需要时用 `-Verb RunAs` 请求 UAC。
 
-这一步**只解决了开发自签打包与部署脚本**，并没有在本机执行安装、UAC、证书导入、`icacls`、`signtool` 或真实软件安装/升级。首次运行必须在 VM/授权测试机验证，详见第 8 节。
+这一步在本轮只做静态/非特权验证，**没有在当前电脑执行安装、UAC、证书导入、`signtool`、`Set-Acl` 权限修改、快捷方式、注册表或真实软件安装/升级**。必须在一次性 VM/授权测试机做真实动态验收。
 
 ## 2. 构建安装包
 
-在普通（非管理员）PowerShell 中运行，输出只写入 `artifacts\installer`；构建脚本本身不签名、不提权、不写系统目录。
+在普通（非管理员）PowerShell 中运行，输出只写入 `artifacts\installer`；构建脚本本身不签名、不提权、不写系统目录。**由负责统一构建的流程在源码/宿主发布更新后执行最终打包。**
 
 ```powershell
-# 推荐：复用已经构建并验证过的现有输出，不改源码、不并行构建
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-dev-installer.ps1 -SkipBuild
 ```
 
@@ -38,154 +40,188 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-dev-in
 不加 `-SkipBuild` 时，构建脚本会：
 
 1. 找到完整 Visual Studio 的 `MSBuild.exe`（优先 `vswhere`），用完整 MSBuild 构建 `BulkCrapUninstaller.csproj`（Release/AnyCPU）；**不能用普通 `dotnet build` 代替**，因为 `UninstallTools` 含 COM 引用。
-2. 若 `bin\Release\AnyCPU\unigetui` 缺失，运行 `packaging\fetch-unigetui.ps1` 获取固定版本官方 UniGetUI。
-3. 执行宿主还原与自包含发布：
-   - `dotnet restore source\BCU-agent.Host\BCU-agent.Host.csproj -r win-x64 -p:SelfContained=true -p:Platform=x64`
-   - 完整 VS MSBuild `BCU-agent.Host.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:PublishDir=<artifacts\dev-installer\host-publish>\`
-4. 任何构建或打包校验失败都明确报错退出，不生成“看似成功”的残缺包。
-
-> 当前轮次的打包工作只执行了 `-SkipBuild`；默认重建路径的脚本已实现，但未在本轮重新执行整套构建。
+2. 无论是否使用 `-SkipBuild`，都会运行 `packaging\fetch-unigetui.ps1`，校验固定 SHA256 后从官方归档重新解压干净的 UniGetUI 便携后端，排除之前真实运行可能写入 `bin\Release\AnyCPU\unigetui\Settings` 的本机缓存/会话日志；并验证无 `Settings` 且恰为官方归档的 87 个文件，否则拒绝打包。
+3. 执行宿主还原与自包含发布：`dotnet restore` + 完整 VS MSBuild `/t:Publish`（Release/x64/win-x64/SelfContained=true，输出至 `artifacts\dev-installer\host-publish`）。
+4. 任何构建或打包校验失败都明确报错退出，不生成残缺包。
 
 ### payload 选材
 
-- `payload\app`：显式 allowlist 复制 `BCUninstaller.exe/.dll/.deps.json/.runtimeconfig.json`、`BCU-agent.Shared`、`Octokit` 及上游必需依赖、`Resources`、`runtimes`、本地化卫星目录，以及完整 `unigetui\`。明确排除 `testhost*`、`MSTest*`、`Microsoft.Test*`、`Microsoft.VisualStudio*`、`BCU-agent.Tests*`、`bcu-agent*.exe/dll`、`*.pdb`、`BCUninstaller.settings/log`、`CertCache.xml`、`InfoCache.xml` 等测试或运行时残留。
-- `payload\host`：`artifacts\dev-installer\host-publish` 下全部自包含文件，根下 `bcu-agent-host.exe`。
+- `payload\app`：显式 allowlist 复制 `BCUninstaller.exe/.dll/.deps.json/.runtimeconfig.json`、`BCU-agent.Shared`、`Octokit` 及上游必需依赖、`Resources`、`runtimes`、本地化卫星目录中的**上游资源**，以及刚重建的干净官方 `unigetui\`（87 个文件）。明确排除 `testhost*`、`MSTest*`、`Microsoft.Test*`、`Microsoft.VisualStudio*`、`BCU-agent.Tests*`、`bcu-agent*.exe/dll`、`*.pdb`、`BCUninstaller.settings/log`、`CertCache.xml`、`InfoCache.xml`、UniGetUI 的 `Settings/` 运行态等测试或运行时残留（卫星资源目录中的 MSTest 等副本由构建脚本复制后排除）。
+- `payload\host`：`artifacts\dev-installer\host-publish` 下全部自包含文件（与源 528 文件逐个路径/哈希一致，不产生 `cs\cs` 等嵌套），根下 `bcu-agent-host.exe`。
 - `install.ps1` / `uninstall.ps1` / `README.txt`：分别是 `packaging\dev-install.ps1`、`dev-uninstall.ps1`、本文档的副本。
 
 ## 3. 在一次性 VM / 授权测试机安装
 
 前置条件：
 
-- Windows 10/11 x64，管理员账户可触发 UAC；建议使用 **Windows PowerShell 5.1**（脚本兼容 5.1 语法，也已按 PowerShell 7 可运行的写法编写，但本轮只在 AST 层面验证）。
+- Windows 10/11 **x64**，管理员账户可触发 UAC。
+- 必须使用 **64 位 Windows PowerShell 5.1**（64 位 `powershell.exe`）以管理员身份运行；不要使用 32 位 PowerShell、x86 ISE 或 32 位终端。脚本在管理员检查后立即要求 `Is64BitProcess` 与 `Is64BitOperatingSystem`，不满足会中文提示“请使用 64 位 Windows PowerShell”并退出。
 - 目标机有 .NET 8 **Desktop Runtime**（主程序为框架依赖构建；自包含宿主不需要额外运行时）。
-- 目标机已安装或准备好 UniGetUI 将使用的官方包管理器（例如 Winget/npm/pip 等）；未启用的管理器不会因为安装 BCU 而自动启用。
-- 使用你打算长期使用的那个用户桌面启动提升的 PowerShell（不要在“其他管理员账户”下安装后却从原用户启动；`LOCALAPPDATA` 和开始菜单属于执行安装的当前用户配置）。
+- 目标机已安装或准备好 UniGetUI 将使用的官方包管理器（例如 Winget/npm/pip 等）。
+- 使用你打算长期使用的那个用户桌面启动管理员 PowerShell（不要在“其他管理员账户”下安装后又从原用户启动；`LOCALAPPDATA`、开始菜单属于执行安装的当前用户配置，卸载器也会严格按当前用户路径校验）。
 
 步骤：
 
 1. 把 `BCU-Agent-Dev.zip` 复制到 VM 并解压（或复制整个 `BCU-Agent-Dev` 目录）。
-2. 在解压目录空白处按住 Shift 右键，选择“在此处打开 PowerShell 窗口”，或从开始菜单打开 Windows PowerShell 并 `cd` 到该目录。
-3. 运行（会弹 UAC；只在测试机确认）：
+2. 从开始菜单搜索 **Windows PowerShell**（不是 x86 ISE），右键选择 **“以管理员身份运行”**；在该窗口 `cd` 到解压目录。
+3. 运行（脚本**不会**自己请求 UAC；必须在已提升的窗口运行）：
 
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   如需同时创建桌面快捷方式（默认**只**创建开始菜单快捷方式）：
+   如需创建桌面快捷方式（默认**只**创建开始菜单快捷方式）：
 
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DesktopShortcut
    ```
 
-4. 安装脚本会校验管理员身份与 payload 完整性 → 生成/复用测试证书并导入本机信任 → 部署文件 → 签名最终 exe → 收紧 ACL → 创建开始菜单快捷方式与卸载项 → 写入受保护 marker → 只读验证签名/数据目录。
-5. 安装完成后，从开始菜单启动 **“BCU Agent 开发版”**。脚本本身**不会启动** BCU，也不会自动发起 UAC 或执行安装/卸载。
+4. 安装脚本会校验管理员身份与 64 位 → 校验 payload 完整性 → 对既有 DataRoot/HostParent/HostRoot/AppRoot 做 owner/DACL/reparse 预检 → 校验既有 marker 字段 → 备份旧 app/host → 部署新文件、复制受保护卸载脚本 → 准备/验证/信任测试证书 → 签名并验证 → 重建全新 DACL/owner 并逐对象读回 → 创建快捷方式/卸载项 → 原子写 marker 并最终读回 → 只读验证。旧 app/host 备份在全部成功后删除；失败会回滚。
+5. 安装完成后，从开始菜单启动 **“BCU Agent 开发版”**。安装脚本本身**不会启动** BCU，也不会自动发起 UAC 或执行安装/卸载。
 
-第一次运行前可先确认 ZIP：
+第一次运行前可确认 ZIP：
 
 ```powershell
 Get-FileHash .\BCU-Agent-Dev.zip -Algorithm SHA256
 Get-Content .\BCU-Agent-Dev.zip.sha256
 ```
 
-脚本检测到非管理员时会输出中文提示并退出。不要用普通权限强行运行。
+非管理员运行 `install.ps1` 会输出中文提示并 exit 1，不会继续、也不会自动弹 UAC。不要用普通权限强行运行。
 
 ## 4. 安装位置
 
 | 内容 | 位置 | 说明 |
 | --- | --- | --- |
 | 主程序 + UniGetUI | `%LOCALAPPDATA%\Programs\BCU Agent\app`（运行时解析 `LocalApplicationData`） | 普通用户可写，BCUninstaller 可保存便携设置，UniGetUI 可读写自己的数据；**不装到 Program Files** |
-| 卸载脚本 | `%ProgramFiles%\BCU Agent\uninstall.ps1`（运行时解析，随宿主父目录一起收紧 ACL） | **管理员受保护目录**中的脚本，可由应用列表卸载项或管理员 PowerShell 调用；绝不放到用户可写的 LocalAppData |
+| 受保护卸载脚本 | `%ProgramFiles%\BCU Agent\uninstall.ps1`（`ProgramFiles\BCU Agent` 根下） | **管理员受保护目录**中的脚本；marker 的 `UninstallScript` 与 HKLM `UninstallString` 都指向它；绝不放到用户可写的 LocalAppData |
 | 受保护宿主 | `%ProgramFiles%\BCU Agent\host`（运行时解析 `ProgramFiles`） | 宿主 exe 为根下 `bcu-agent-host.exe`，全部自包含文件直接复制 |
 | 数据/审计 | `%ProgramData%\BCU Agent`，含 `audit\` | 宿主启动前已创建；默认卸载保留审计/隔离备份 |
-| 安装 marker | `%ProgramData%\BCU Agent\dev-install.json` | 受管理员保护；记录测试证书 thumbprint、安装路径、快捷方式和卸载项位置；**不**放在普通用户可写目录来决定信任 |
+| 安装 marker | `%ProgramData%\BCU Agent\dev-install.json` | 管理员保护的原子写入文件；记录测试证书 thumbprint/subject、待清理旧证书、安装路径、固定快捷方式路径、受保护卸载脚本位置；**不**放在普通用户可写目录来决定信任 |
 | 开始菜单快捷方式 | 当前用户 `Programs\BCU Agent 开发版.lnk` | 指向已安装的 `app\BCUninstaller.exe`；默认不建桌面快捷方式 |
-| 卸载注册项 | `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\BCUAgentDevelopment`（64-bit 视图） | 显示“BCU Agent（开发测试版 / 自签名）”，`UninstallString` 指向受保护的 `%ProgramFiles%\BCU Agent\uninstall.ps1`；marker 的 `UninstallScript` 也记录同一受保护路径 |
+| 桌面快捷方式（可选） | 当前用户 `Desktop\BCU Agent 开发版.lnk` | 仅在 `-DesktopShortcut` 且原本不存在时新建；原本已存在则保留；marker 记录固定预期路径（若存在/本次创建），供卸载器按固定路径处理 |
+| 卸载注册项 | `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\BCUAgentDevelopment`（64-bit 视图） | 显示“BCU Agent（开发测试版 / 自签名）”；`UninstallString` 是调用 64 位 Windows PowerShell 5.1 的自提权命令（见第 7 节） |
 
 不添加开机自启、计划任务、服务或防火墙例外。
 
 > **安全边界说明**：`app` 和 UniGetUI 位于当前用户可写的 `LocalAppData`，这是为了让原版 BCU 和 UniGetUI 在普通权限下正常保存配置与使用官方包管理器；受保护宿主位于管理员保护的 Program Files，负责它自己的高权限动作。安装/升级由 UniGetUI/官方包管理器执行，不经过 BCU 受保护宿主，可能由它们自己触发 UAC。不要把这个开发布局当成“整个应用都受保护”。
 >
-> **卸载提权边界**：`HKLM` 的 `UninstallString` 会由“应用和功能”以管理员身份启动 PowerShell。如果它指向普通用户可写的 `%LOCALAPPDATA%\Programs\BCU Agent\uninstall.ps1`，普通用户就能改写脚本，诱导管理员确认 UAC 后执行任意代码。因此本包把卸载脚本及其 marker/`UninstallString` 目标固定在管理员保护的 `%ProgramFiles%\BCU Agent\uninstall.ps1`，并在安装末尾以与宿主相同（或更严）的 ACL 锁定整个 `%ProgramFiles%\BCU Agent` 父目录；**不**在 LocalAppData 放置任何卸载脚本。
+> **卸载提权边界**：`HKLM` 的 `UninstallString` 会由“应用和功能”以管理员身份启动 PowerShell。若指向普通用户可写的脚本，普通用户可改写脚本并诱导管理员确认 UAC 后执行任意代码。本包把卸载脚本固定在管理员保护的 `%ProgramFiles%\BCU Agent\uninstall.ps1`，并以全新 DACL 保护整个 `%ProgramFiles%\BCU Agent` 父目录；LocalAppData 安装树不放置卸载脚本。旧版布局遗留在 LocalAppData 的 `uninstall.ps1` 只在升级全部成功后才清理。
 
-## 5. 自签名测试证书与签名
+## 5. 自签名测试证书、签名工具与清理验证
 
 - 在 `LocalMachine\My` 创建 `CodeSigningCert` 类型自签证书，subject 为 `CN=BCU Agent Development Test`，RSA 3072 / SHA256，约 180 天有效，私钥策略 `NonExportable`。只导出公钥 `.cer` 到临时目录，导入后删除临时文件。
 - 公钥导入 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`。这是**仅用于测试机的测试根信任**。
-- 通过动态发现的最新 Windows Kits 10 x64 `signtool.exe` 签名：
+- **签名工具只从受保护路径发现**：动态检查 `Program Files\Windows Kits\10\bin\*\x64\signtool.exe` 与 `Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe`（运行时解析特殊文件夹，不读取/回退到 PATH，不使用用户可写目录的 `signtool`）。每个候选必须路径无重解析、位于 Program Files 根下、`Get-AuthenticodeSignature` 为 `Valid` 且签名主体为 `Microsoft Corporation`；否则安装失败并提示安装 Windows SDK Signing Tools。
+- 通过校验的 signtool 签名：
   - `%ProgramFiles%\BCU Agent\host\bcu-agent-host.exe`（必须成功且 `Get-AuthenticodeSignature` 为 `Valid`，否则安装失败）；
-  - 已安装的 `app\BCUninstaller.exe`（同证书，尽力签名并告警；宿主签名才是 HostRuntimeGuard 的强制项）。
-  - 使用 `/sm /sha1 <thumbprint> /fd SHA256`，无生产时间戳（自签开发包可接受）。不重新签名第三方 `UniGetUI.exe` 等官方已有签名文件。
+  - `app\BCUninstaller.exe`（同证书，尽力签名并告警；宿主签名才是 HostRuntimeGuard 的强制项）。
+  - 使用 `/sm /sha1 <thumbprint> /fd SHA256`，无生产时间戳。不重新签名第三方 `UniGetUI.exe` 等官方已有签名文件。
 - 宿主守卫对齐：`HostRuntimeGuard.VerifyInstalledHost` 要求宿主 exe 位于 `%ProgramFiles%\BCU Agent\host` 内、路径无重解析、管理员身份、`%ProgramData%\BCU Agent\audit` 存在、宿主 exe 与数据目录 owner 为 SYSTEM/Administrators/TrustedInstaller 且无普通用户写类 ACE，最后验证 Authenticode 状态 `valid`。`HostLaunchPolicy` 只要求状态有效且签名主体非空，不限制证书主体，所以自签 `CodeSigningCert` + 受信任测试根在原理上可满足。
-- 复用与清理：重复安装/升级时，如果 marker 记录的测试证书仍在 `LocalMachine\My`、主体匹配、私钥可用且未临近过期，则复用；否则生成新证书，成功替换后清理 marker 记录旧证书。**卸载只删除 marker 记录的 thumbprint**，不会遍历/删除其他未知证书。若首次安装失败，会尽力回滚本次新建的证书信任和文件。
+- **证书复用/清理的严格身份条件**：
+  - 安装只读取已通过受保护目录预检的旧 marker；旧 marker 必须校验 `Product = BCU Agent Development`、`DevSelfSigned = true`、`CertificateSubject = CN=BCU Agent Development Test`、40 位十六进制 `CertificateThumbprint`，否则拒绝安装（不做任何改动）。
+  - 复用时必须实际在 `LocalMachine\My` 找到同 thumbprint、具备私钥、Subject **精确等于** `CN=BCU Agent Development Test`、带 Code Signing EKU（`1.3.6.1.5.5.7.3.3`）、NotBefore 已生效，并且剩余有效期 **大于 30 天** 的证书；否则创建新证书。旧证书只会被复用于本产品自签宿主/主程序签名。
+  - 清理旧证书/回滚新证书前，还会对将要删除的每个 store 验证 thumbprint 与 Subject；不满足即不为该指纹删除证书，并记录失败。绝不因为 marker 里的 40 位 hex 就删除 Root/TrustedPublisher 中任意无关证书。若旧 marker 指纹在 `LocalMachine\My` 中不能验证为本产品开发证书，则**不复用也不清理**该指纹，并给警告。
+  - 删除操作按 Root → TrustedPublisher → My 顺序，逐 store 使用 `-ErrorAction Stop`，删除后逐个复验指纹消失，**不再静默吞错**。清理旧证书若信任 store 失败，会保留 My 私钥以便重试，并把该旧指纹记入 marker 的 `PendingUninstallCertificateThumbprints`。
+  - 安装失败回滚若新建证书或新增信任删除后仍有残留，会显式红色警告列出残留 store、thumbprint 和管理员手工清理命令（`certutil -delstore Root/TrustedPublisher/My <thumb>` 或 `Remove-Item Cert:\LocalMachine\...`），不会以成功退出。
+  - 卸载时对 marker 主指纹与待清理指纹的每个 store 证书先校验 Subject 必须精确等于开发证书 subject、指纹一致；不匹配则在删除任何文件/证书前拒绝，并保留 marker。
 
 > 再次提醒：信任自签测试根会使本机接受由该测试私钥签名的代码。测试机应是一次性/可重建的；不要导入来源不明的证书；不要把私钥导出或复制到别处。
 
-## 6. ACL 与回滚、升级重装
+## 6. 预检、全新 DACL、回滚与升级重装
 
-脚本使用 well-known SID（避免本地化组名问题）通过 `icacls.exe` 收紧：
+### 安装前预检（只读，发生在读取 marker / 修改任何文件或证书之前）
 
-- 宿主父目录 `%ProgramFiles%\BCU Agent` 与宿主目录：禁用继承；`SYSTEM (S-1-5-18)`、`Administrators (S-1-5-32-544)` 完全控制；`Users (S-1-5-32-545)` 仅读/执行；owner 设为 Administrators；`/T` 覆盖全部子文件。
-- 数据目录 `%ProgramData%\BCU Agent`（含 `audit`）：禁用继承；仅 SYSTEM、Administrators 完全控制，**没有 Users 写/改 ACE**；owner 设为 Administrators；`/T`。这对应宿主守卫对 `DataRoot` 的 owner 与写权限检查。
-- app 目录保持普通用户可写（继承自用户的 LocalAppData），**不**收紧为管理员所有。
+- 目标路径各段及**既有目录树**不得包含重解析点/junction。
+- 既有 `%ProgramData%\BCU Agent`、`%ProgramFiles%\BCU Agent`、`%ProgramFiles%\BCU Agent\host`：递归检查每个对象的 owner 必须是 SYSTEM/Administrators/TrustedInstaller，且不能存在任何非受信主体（包括 CREATOR OWNER 等占位符）的显式/继承写类 Allow ACE。普通用户预建的 DataRoot（owner 为用户或给了用户写 ACE）会被明确拒绝，不读取其中 marker、不改证书/文件。
+- 既有 `%LOCALAPPDATA%\Programs\BCU Agent` 与 `...\app`：递归检查非重解析、owner 为当前用户/受信主体；写类 ACE 只能来自受信主体、当前用户、CREATOR OWNER，或该用户 `LocalAppData\Programs` 原本继承的写主体集合（宿主/安装器不扩大普通用户 profile 已有写集合）。超出范围即拒绝。
+- 既有 marker 只有通过上述预检后才读取；读取并校验字段后，旧 app 与旧 marker 字节均在内存中备份。普通用户无法在受保护 DataRoot 中抢先写 marker；全新 DataRoot 创建后立即重建 ACL，marker 只会在 ACL 锁定后原子写入，并在写入后再次重建 ACL/读回校验。
 
-安装顺序：管理员/payload 校验 → 准备数据目录与审计 → 停匹配路径进程 → 部署 app 文件 → 复制受保护卸载脚本到 `%ProgramFiles%\BCU Agent\uninstall.ps1` 并部署宿主文件 → 准备并信任证书 → 签宿主与主程序 → 收紧 `%ProgramFiles%\BCU Agent`（含卸载脚本）、宿主和数据目录 ACL → 只读验证最终宿主签名/数据目录 → 快捷方式与注册项（指向受保护卸载脚本）→ 写 marker（记录受保护卸载脚本路径）。`try/catch` 失败时尽力移除：本次注册项、快捷方式、首次新建的 app/host/数据目录与安装根、本次新建或导入的测试证书信任，并删除临时 `.cer`；同时回滚受保护卸载脚本（见下）。
+### 全新受保护 DACL（不再只靠 icacls `/grant:r`）
 
-升级重装策略：
+安装器使用 .NET `DirectorySecurity` / `FileSecurity` + `Set-Acl` 对 `%ProgramFiles%\BCU Agent`（含受保护卸载脚本、宿主、旧回滚备份）、`host`、`%ProgramData%\BCU Agent` 的**每个既有对象**逐个设置全新、受保护的 DACL：
 
-- 仅停止可执行文件路径位于目标 `app` / `host` 目录内的 `BCUninstaller`、`UniGetUI`、`uniget`、`pinget`、`bcu-agent-host`；不会盲杀其他位置的同名进程。
-- app 文件以覆盖/补齐方式更新（对已存在的目录采用 PowerShell 通配符合并复制，不再次递归复制目录；隐藏的根级文件仅在缺失时补入），安装包不带 `BCUninstaller.settings` 等用户状态，因此原 app 目录中的便携设置不会被删除；复制后还会核对 payload 的每个相对路径文件在目标中存在且字节长度一致，防止目录嵌套或漏复制。
-- 宿主目录若已存在，先改名为同父目录下的 `host.old-<guid>` 回滚备份，再创建新的 `host` 部署、签名与收紧 ACL。安装成功后删除旧宿主备份；若成功安装后旧备份因占用未能删除，会给出警告和备份路径，可手工清理。部署/签名/ACL 等中途失败时，脚本会移除新宿主并尝试把旧宿主移回原位，恢复失败会保留备份路径供手工恢复。
-- **受保护卸载脚本的回滚**：安装前若 `%ProgramFiles%\BCU Agent\uninstall.ps1` 已存在（升级自较新布局），先读取其内容备份；复制新脚本后若失败，会恢复旧脚本。首次安装或旧布局升级（原先没有受保护脚本）失败时，会删除新复制的 `%ProgramFiles%\BCU Agent\uninstall.ps1`；若本次新建了 `%ProgramFiles%\BCU Agent` 父目录，还会清理整个父目录，保证新复制的受保护卸载脚本不残留。
-- 从旧版布局（卸载脚本在 LocalAppData）成功升级后，脚本会在新 marker/卸载项已提交且安装完成后，移除 `%LOCALAPPDATA%\Programs\BCU Agent\uninstall.ps1` 这一旧的非受保护副本；更新失败时不会提前删除旧副本，以便旧安装仍可卸载。
-- 不改动 `%ProgramData%\BCU Agent` 下已有备份/审计/隔离数据；marker 更新为新安装记录。
-- 若**已有旧安装**的更新在 app 已被覆盖后才失败，旧宿主可由上述备份恢复，但 app 文件不是逐文件事务回滚；脚本会保留原有证书（若是复用）并报告错误。更新路径不是数据库事务，不能保证回滚到完整旧版本。首次安装失败的清理见上；更新失败后请检查错误并在 VM 重新运行/手工卸载。
-- 若旧安装的证书仍有效则复用；复用的证书若缺少 Root/TrustedPublisher 条目会补导入，新导入的信任在失败时回滚。
+- `SetAccessRuleProtection($true, $false)`：禁用继承并清空继承 ACE。
+- 新 DACL 只显式包含：`SYSTEM` 完全控制、`Administrators` 完全控制；宿主树额外仅允许 `Users` 只读/执行（无任何写类权限）；数据目录**不含** Users 任何 ACE。不保留预有显式/继承 ACE，不引入 CREATOR OWNER 写权限。
+- 每个对象的 owner 设为 `Administrators`。
+- 设置后实际读回校验每个对象：`AreAccessRulesProtected` 为真、owner 受信、Allow SID 仅限预期集合、Users 无写类权限。`audit\`、marker、受保护卸载脚本都在读回范围内。
+- marker 通过同目录临时文件 + `File.Replace`/`File.Move` 原子写入；写入后再次对 DataRoot 整体重建 DACL 并读回，随后确认 marker 内容可读回且关键字段正确。
+
+### 安装顺序
+
+管理员/64 位检查 → payload 完整性 →（只读）路径/既有目录/marker 预检 → 停匹配路径进程 → 将既有 `app` 移为同目录 `app.old-<guid>` 回滚备份（失败则中止）→ 新建 `app` 并复制/校验（保留旧 `BCUninstaller.settings` 若存在）→ 复制受保护卸载脚本 → 将旧 `host` 移为 `host.old-<guid>` 回滚备份 → 部署/校验新宿主 → 准备并验证证书/导入信任 → 签名并验证 → 对 HostParent/HostRoot/DataRoot 重建全新 DACL 并读回 → 快捷方式与注册项 → 原子写 marker 并再次重建 DataRoot DACL/读回 → 提交成功 → 清理旧证书、旧 app/host 备份、旧 LocalAppData 卸载脚本（失败只警告并记录/提示，不破坏已成功安装）。
+
+### 失败回滚
+
+- 本次新建的开始菜单/桌面快捷方式会被移除；**原本已存在**的快捷方式保留，不会在回滚时删除。桌面快捷方式原本存在时不会覆盖。
+- 新建测试证书/新增信任按严格删除并复验；有残留则显式警告 + thumbprint + 手工命令；回滚失败始终 exit 1。
+- 旧宿主若已移为 `host.old-<guid>`：删除新 `host` 并尝试恢复旧宿主；恢复失败报告备份路径。首次新建的 `HostParent` 会连同其中文件清理。
+- 受保护卸载脚本：若安装前已存在，先读取旧内容，失败时恢复旧脚本；若原先不存在，失败时删除新复制的 `%ProgramFiles%\BCU Agent\uninstall.ps1`；首次新建的 HostParent 整体清理，确保新脚本不残留。
+- 卸载注册项：安装前对既有 `HKLM\...\Uninstall\BCUAgentDevelopment` 键/值做只读快照；若本次已开始写注册项后失败，回滚会删除本次写入并恢复旧键/旧值（原先无旧项则删除）。恢复失败会显式警告。
+- 旧 app 若已移为 `app.old-<guid>`：删除新 `app`，将其移回原位；恢复失败报告备份路径。首次新建的 AppRoot/InstallRoot 会清理。
+- marker：若旧 marker 存在（已验证），用内存中的旧字节原子恢复；若原先无 marker，失败时删除新/半写 marker（临时文件也会清理）；首次新建的 DataRoot 随后整体清理。旧 marker 恢复失败会显式警告位置。
+- 回滚不是数据库事务的绝对承诺：极端情况下（磁盘/权限/文件占用导致删除或恢复失败）会保留备份并明确警告路径，需在 VM 中检查。
+
+### 升级成功后的清理
+
+- 旧 `app.old-<guid>`、旧 `host.old-<guid>`：全部成功后删除；若删除失败（如被占用），醒目警告备份路径，不破坏已完成的新安装。卸载器会识别并安全清理这些本产品备份。
+- 旧版布局（卸载脚本在 LocalAppData）成功升级后，才移除 `%LOCALAPPDATA%\Programs\BCU Agent\uninstall.ps1` 非受保护副本；失败升级不会提前删除它。
+- 旧开发证书（被验证为同一产品开发证书、因剩余 <30 天或其它原因未复用）：成功后尝试清理；失败记录 marker 待卸载清理并提示手工处理。
+- 不改动 `%ProgramData%\BCU Agent` 下已有审计/隔离备份内容。
 
 ## 7. 卸载
 
-可通过 Windows“应用和功能”卸载项，或管理员 PowerShell：
+可通过 Windows“应用和功能”卸载项，或**管理员 64 位 PowerShell**：
 
 ```powershell
-# 默认：移除应用、宿主、开始/桌面快捷方式、卸载注册项和本安装记录的测试证书；
-# 保留 %ProgramData%\BCU Agent 的审计/隔离备份
+# 默认：移除应用、宿主、开始/桌面固定快捷方式、卸载注册项、受保护卸载脚本和本安装证书；
+# 保留 %ProgramData%\BCU Agent 的审计/隔离备份，最后只移除 marker
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\BCU Agent\uninstall.ps1"
 
 # 同时删除整个 %ProgramData%\BCU Agent（含审计、隔离备份）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\BCU Agent\uninstall.ps1" -RemoveData
 ```
 
-“应用和功能”卸载项与上面的命令都指向受保护的 `$env:ProgramFiles\BCU Agent\uninstall.ps1`。脚本要求管理员身份并读取受保护的 `%ProgramData%\BCU Agent\dev-install.json`。校验 app/安装根/宿主/数据目录路径、marker 的 `UninstallScript` 是否等于 `%ProgramFiles%\BCU Agent\uninstall.ps1` 以及 40 位证书 thumbprint 后才会删除。普通用户不能改写受保护卸载脚本；管理员仍应只从可验证的包安装/卸载。
+直接运行 `uninstall.ps1` **不会自动提权**，必须在已提升的 64 位 Windows PowerShell 里运行；普通权限运行会中文提示并 exit 1。通过“应用和功能”卸载时，注册的 `UninstallString` 本身会请求 UAC：
 
-它：
+- `UninstallString` 使用 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`（由运行时 `SystemRoot` 动态拼），外层 `-Command` 执行 `Start-Process -FilePath <同一 64 位 Windows PowerShell> -Verb RunAs -ArgumentList (...)`；内层参数以单个字符串传入并运行时用 `[char]34` 为 `%ProgramFiles%\BCU Agent\uninstall.ps1` 加双引号，避免 `Start-Process` 数组参数对含空格路径漏加引号。外层命令文本不含内嵌双引号，已用 PowerShell 解析器与模拟命令行核对。
+- 受保护脚本本身仍要求已管理员运行；`-Verb RunAs` 只出现在注册表卸载命令中，脚本不会自动提权。
 
-1. 只停止目标安装路径下的进程；
-2. 删除 marker 与当前预期位置记录的 `.lnk` 快捷方式、开发版卸载注册项；
-3. 删除 `app`、安装根 `%LOCALAPPDATA%\Programs\BCU Agent`、`%ProgramFiles%\BCU Agent\host`；
-4. 只按 marker thumbprint 从 `LocalMachine\Root`、`LocalMachine\TrustedPublisher`、`LocalMachine\My` 删除该测试证书；若证书已不存在则跳过；其他证书一律不碰；
-5. 默认保留 `%ProgramData%\BCU Agent` 其余内容，只移除 marker；`-RemoveData` 才递归删除整个数据目录；
-6. **最后**处理受保护卸载脚本：若正在运行的脚本路径确切等于 `%ProgramFiles%\BCU Agent\uninstall.ps1`，则删除正在运行的该受保护副本（自删）；若从 bundle 根或其他外部副本运行，则**绝不删除正在运行的 bundle/外部脚本**，只移除安装目录内的受保护副本（若存在）；随后仅当 `%ProgramFiles%\BCU Agent` 为空时才删除该父目录。自删放在证书/数据清理之后，因此较早步骤失败时受保护卸载脚本仍保留，便于修复后重试。
+卸载验证与防线（即使 marker 被改也尽量降低伤害）：
 
-它**不会**卸载任何用户真实软件、删除用户文档或改动其他应用的信任/数据。开始菜单在管理员提升下必须对应用户配置；若 marker 缺失/路径不符/证书指纹格式错误/受保护卸载脚本路径不符，脚本中文报错并拒绝删除。卸载过程中较早的目录删除失败会保留 marker，便于修复后重试；`-RemoveData` 仅在证书和程序清理后执行；若最后受保护脚本或空父目录清理失败，脚本返回非零并给出路径。
+1. 管理员检查、64 位检查后，严格按**当前（提升后）用户**解析预期路径：`AppInstallRoot == 当前 LocalAppData\Programs\BCU Agent\app`、`InstallRoot == 其父`、`HostRoot == ProgramFiles\BCU Agent\host`、`DataRoot == CommonApplicationData\BCU Agent`、`UninstallScript == 受保护 ProgramFiles\BCU Agent\uninstall.ps1`；不再只做后缀匹配，也不能用 marker 指向其他用户目录。任一不符即拒绝，未删除任何内容。
+2. marker 校验产品、自签标志、证书 subject、主指纹与可选待清理指纹格式。**marker 的快捷方式字段完全不用于删除**；只允许删除当前用户真实 `Start Menu\Programs\BCU Agent 开发版.lnk` 与 `Desktop\BCU Agent 开发版.lnk` 这两个固定预期路径。
+3. 在任何删除前预检所有待删 store（Root/TrustedPublisher/My）中对应 thumbprint 证书的 Subject 必须精确等于 `CN=BCU Agent Development Test` 且指纹一致；不匹配则拒绝且不删除文件/证书。实际删除每个 store 前再次验证，删除后复验指纹消失；只删除 marker 记录且通过验证的开发测试证书（含 `PendingUninstallCertificateThumbprints`）。
+
+它按顺序执行：
+
+1. 只停止可执行文件位于该安装 `app`/`host` 路径下的进程；
+2. 移除固定预期开始菜单/桌面快捷方式和开发版卸载注册项；
+3. 移除 `app`；移除 `InstallRoot` 下旧版 `uninstall.ps1` 副本与本产品 `app.old-<32hex>` 升级备份；若 `InstallRoot` 已空则删除，否则列出非本产品/未清理残留并**不删除未知项**；
+4. 移除 `host`；识别并仅删除预期 HostParent 下名称严格匹配 `host.old-<32hex>`、非重解析的本产品备份；其余 HostParent 内容（除预期 `uninstall.ps1`）一律报非本产品残留、不删除；
+5. 若有残留/删除失败：显式告警，保留受保护卸载脚本与 marker/数据，exit 1（不静默当成功）；
+6. 按上述校验删除开发测试证书；任何证书删除/复验失败即保错退出，marker/数据/受保护脚本仍在，可重试；
+7. **最后**处理受保护卸载脚本：若 `$PSCommandPath` 规范化后确切等于 `%ProgramFiles%\BCU Agent\uninstall.ps1`，则删除正在运行的该受保护副本（自删）；若从 bundle 根或其他外部副本运行，则**绝不删除正在运行的 bundle/外部脚本**，仅移除安装目录内的受保护副本（若存在）；随后仅当 `%ProgramFiles%\BCU Agent` 为空才删除该父目录。此步或空父目录清理失败时 marker/数据仍保留，exit 1；外部 bundle 副本可重跑完成；
+8. 只有前面的文件、证书、受保护脚本和空父目录全部清理成功后，才移除 marker；`-RemoveData` 则在这一步才递归删除整个 `%ProgramData%\BCU Agent`。若 marker/数据清理失败，受保护脚本可能已移除，但可用 bundle 根 `uninstall.ps1` 重试。
+
+它**不会**卸载任何用户真实软件、删除用户文档或改动其他应用的信任/数据；未知残留不自动删除。开始菜单/桌面路径必须对应安装时的当前用户；严格路径校验失败、marker 缺失/无效或非预期残留都会中文告警。
 
 ## 8. 已验证范围与未验证风险（必须读）
 
-本轮实际完成：
+本开发包在脚本安全修复阶段只完成了以下静态/非特权验证；**最终 bundle/ZIP 由统一构建流程在源码与宿主重建后生成**，请以最终 `BCU-Agent-Dev.zip.sha256` 与构建记录为准，不要使用任何较早的残留 ZIP：
+- 对 `build-dev-installer.ps1`、`dev-install.ps1`、`dev-uninstall.ps1` 做 PowerShell 7 / Windows PowerShell 5.1 AST 解析（均 0 错误）、未定义变量扫描与 UTF-8 BOM 检查；
+- 非管理员运行 `dev-install.ps1` / `dev-uninstall.ps1`，确认在管理员检查处中文提示并 exit 1，未进行任何文件/证书/系统修改；
+- 函数级/静态测试：验证脚本包含 `Is64BitProcess`/`Is64BitOperatingSystem`、无 `Get-Command signtool` PATH 回退、仅 Program Files Windows Kits x64、Microsoft 主体签名验证；卸载/安装证书 Subject 校验与不静默吞错；`UninstallString` 含 `-Verb RunAs`、无内嵌双引号、`-Command` 负载可被 PowerShell 解析且对含空格/撇号路径安全（用临时探针脚本验证 `Start-Process` 引用构造）；快捷方式仅固定路径；`app.old-*`/`host.old-*` 模式；新 DACL 函数结构、owner 预检和残留告警为静态检查；
+- 修复阶段没有运行 `build-dev-installer.ps1` 覆盖最终产物（避免与统一源码/宿主构建竞态）；最终打包/哈希/验收由父代理完成。旧产物不视为修复后可安全运行的包。
 
-- 生成了 `BCU-Agent-Dev` 目录与 ZIP、SHA256；检查必需文件与 ZIP 条目；
-- 用 PowerShell AST parser 对 `build-dev-installer.ps1`、`dev-install.ps1`、`dev-uninstall.ps1` 做静态语法/参数检查；
-- 检查脚本没有硬编码当前用户名、开发机路径、端口，未把当前构建目录当安装目标；
-- 静态核对卸载提权边界：`UninstallString`、marker 的 `UninstallScript` 与受保护卸载脚本复制目标均为 `%ProgramFiles%\BCU Agent\uninstall.ps1`；LocalAppData 安装树不再包含卸载脚本；卸载脚本校验 marker 中的该路径并只在最后自删。
-
-**未实际执行、需要在 VM/授权测试机验证：**
-
-- 未运行 `install.ps1` 或 `uninstall.ps1`；未真实提权/UAC、未创建或导入/删除证书、未运行 `signtool`、未执行 `icacls`/修改 owner、未写 `Program Files`/`ProgramData`、未创建快捷方式或注册表项、未启动/停止已安装应用。
-- 因此以下都必须实测：`New-SelfSignedCertificate -KeyExportPolicy NonExportable` 与 `signtool /sm /sha1` 的组合、`Get-AuthenticodeSignature`/WinVerifyTrust 是否 `Valid`、宿主启动时 `HostRuntimeGuard` 对 owner/ACL 的真实判定（特别是 `Program Files\BCU Agent` 父目录、卸载脚本与 `ProgramData\BCU Agent` 的 `icacls` 结果）、`icacls /setowner "*S-1-5-32-544" /T` 的实际行为、UAC 提升账户下的 `LOCALAPPDATA` 归属、开始菜单/桌面快捷方式解析、HKLM 64-bit 卸载项与真实“应用和功能”卸载。
-- 卸载脚本最终删除正在运行的受保护副本、仅移除空的 `%ProgramFiles%\BCU Agent` 父目录、以及从 bundle 根调用时不删除正在运行的 bundle 脚本，这些代码路径均未在本包上真实运行；需在 VM 实测（Windows PowerShell 5.1 在临时目录可自删运行中的脚本与空目录，但不等于本安装场景已验证）。若受保护脚本/父目录最后清理失败，脚本会返回非零；若正常的 UAC “应用和功能”卸载指向被杀软/占用阻断，请检查 `Program Files\BCU Agent` 的实际 ACL 与进程。
-- 未验证无管理员身份运行脚本时在 Windows PowerShell 5.1/7 的中文提示与退出码；未在 PowerShell 5.1 实际执行（仅静态/AST 兼容性检查）。
-- 未真实通过 UniGetUI 安装/升级/卸载任何软件；也没有验证真实包管理器执行时的 UAC 行为。真实安装/升级按钮目前仅有 fake 后端测试与只读 headless 后端实测。
-- 主程序仍为框架依赖，未验证目标 VM 的 .NET 8 Desktop Runtime 安装及原版全部功能；宿主自包含发布已由上游流程实际产出，但安装后的运行/签名由本包负责，尚未实测。
-- 升级重装的中途失败不是完全事务性；首次安装回滚也仅尽力而为。若目标机已有异常 ACL/占用进程/同名测试证书，需要按错误在 VM 上排查。
-- 正式签名尚未接入。后续将签名步骤替换为 SignPath Foundation 或 Certum Open Source 等正式证书（或相应的受信签名服务），并移除自签根导入；在此之前此包只能内部测试。
+**未实际执行、必须在 VM/授权测试机动态验证：**
+- 未运行会执行实际变更的安装/卸载脚本（只测试了非管理员在管理员检查处立即 exit 1）；未真实提权/UAC、未创建或导入/删除证书、未运行 `signtool`、未执行 .NET `Set-Acl` 改 owner/DACL、未写 `Program Files`/`ProgramData`、未创建快捷方式或注册表、未修改或删除真实软件。
+- 因此以下都必须实测：`New-SelfSignedCertificate -KeyExportPolicy NonExportable` 与 Microsoft-signed `signtool /sm /sha1` 组合、`Get-AuthenticodeSignature`/WinVerifyTrust 是否 `Valid`；`Set-ProtectedDirectoryAcl` 的 `DirectorySecurity/FileSecurity.SetAccessRuleProtection/SetOwner/Set-Acl` 在管理员令牌下的实际行为及逐对象读回（尤其 `ProgramFiles\BCU Agent`、卸载脚本、host、DataRoot 的 `audit`/marker 与 owner）；预检对旧版合法安装/普通用户预植 DataRoot/ACL 异常目录的实际判定；全新 DataRoot 创建到 ACL 锁定之间的极短窗口；marker 原子替换与失败回滚恢复；旧 app/marker/host/受保护卸载脚本的中途失败恢复。
+- 未验证真实“应用和功能”通过 `UninstallString` 的 `-Verb RunAs` 自提权行为、UAC 取消/失败时的表现、64 位 PowerShell 检查在真实 32 位 PowerShell/x86 ISE 下的提示。
+- 未动态验证非管理员直接运行卸载（exit1 已做）以外的自我保护；未动态验证真实自删正在运行的受保护脚本、仅删空 HostParent、以及从 bundle 根调用不删正在运行脚本（逻辑已按父代理临时目录实验设计并静态核对，本包尚未真实运行）。
+- 未真实在主程序/UniGetUI/宿主运行中卸载；未验证文件锁定、服务/进程残留、杀软干扰下的清理与重试路径；未验证未知残留识别/退出码在 VM 的完整场景。
+- 未真实通过 UniGetUI 安装/升级/卸载任何软件；未验证真实包管理器的 UAC 行为；主程序仍为框架依赖，未验证目标 VM 的 .NET 8 Desktop Runtime。
+- **宿主 Guard 兼容性**：本包按规格给 `ProgramFiles\BCU Agent` 与 `host` 授予 `Users` 仅 ReadAndExecute。`HostRuntimeGuard.EnsureOnlyTrustedWriters` 的写类掩码已由源码代理修复为只按原子写位判定（不再 OR `Modify`/`FullControl` 复合值，否则会因 `Synchronize` 等读位重叠误拒 Users RX），并补充了回归测试；本包脚本自身也使用原子写位掩码。
+- 正式签名尚未接入。后续将签名步骤替换为 SignPath Foundation 或 Certum Open Source 等正式证书（或相应受信签名服务），并移除自签根导入；在此之前此包只能内部测试。
 
 安装后只读自检命令（不要修改系统）：
 
@@ -195,9 +231,9 @@ Get-AuthenticodeSignature -FilePath $hostExe | Format-List Status, StatusMessage
 Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'BCU Agent') -Force
 (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BCUAgentDevelopment').UninstallString
 Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'BCU Agent') -Force
-icacls (Join-Path $env:ProgramFiles 'BCU Agent\host')
-icacls (Join-Path $env:ProgramFiles 'BCU Agent\uninstall.ps1')
-icacls (Join-Path $env:ProgramData 'BCU Agent')
+Get-Acl -LiteralPath (Join-Path $env:ProgramFiles 'BCU Agent') | Format-List Owner, AccessToString, AreAccessRulesProtected
+Get-Acl -LiteralPath (Join-Path $env:ProgramFiles 'BCU Agent\uninstall.ps1') | Format-List Owner, AccessToString, AreAccessRulesProtected
+Get-Acl -LiteralPath (Join-Path $env:ProgramData 'BCU Agent\dev-install.json') | Format-List Owner, AccessToString, AreAccessRulesProtected
 ```
 
-如果你在 VM 中实测到问题，请保留 `%ProgramData%\BCU Agent\dev-install.json` 与安装输出，便于修正 `icacls`/签名/卸载路径；不要在真实主力机上反复试验证书导入。
+如果你在 VM 中实测到问题，请保留 `%ProgramData%\BCU Agent\dev-install.json`、`%ProgramFiles%\BCU Agent` 的 ACL 输出与安装日志，便于修正 `Set-Acl`/签名/卸载路径；不要在真实主力机上反复试验证书导入。

@@ -398,7 +398,7 @@ public sealed class AgentCoreTests
         Assert.AreEqual("2025-06-18", init.GetProperty("protocolVersion").GetString());
         StringAssert.Contains(init.GetProperty("instructions").GetString(), "NO executor");
         var tools = messages.Single(x => x.GetProperty("id").GetInt32() == 2).GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(9, tools.GetArrayLength());
+        Assert.AreEqual(13, tools.GetArrayLength());
         Assert.IsFalse(tools.EnumerateArray().Any(x => x.GetProperty("name").GetString() is "apply_plan" or "get_result" or "plan_cleanup"));
         var detailsSchema = tools.EnumerateArray().Single(x => x.GetProperty("name").GetString() == "software_details").GetProperty("inputSchema");
         CollectionAssert.Contains(detailsSchema.GetProperty("required").EnumerateArray().Select(x => x.GetString()).ToList(), "app_id");

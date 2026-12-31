@@ -29,7 +29,7 @@ public sealed class AgentRuntime
         IWingetLocator? wingetLocator = null,
         ISignatureVerifier? signatureVerifier = null,
         Func<HttpClient>? httpClientFactory = null,
-        Func<HttpClient>? gitHubClientFactory = null,
+        IGitHubLatestReleaseGateway? gitHubReleaseGateway = null,
         string? scoopRoot = null)
     {
         runner ??= new ProcessRunner();
@@ -40,7 +40,9 @@ public sealed class AgentRuntime
         var inventory = new InventoryService(paths, scanner, audit);
         var winget = new WingetService(runner, wingetLocator);
         var installers = new InstallerService(paths, audit, signatureVerifier, httpClientFactory);
-        var githubUpdates = new GitHubUpdateService(gitHubClientFactory);
+        var githubUpdates = gitHubReleaseGateway == null
+            ? new GitHubUpdateService()
+            : new GitHubUpdateService(gitHubReleaseGateway);
         var scoopUpdates = new ScoopUpdateService(scoopRoot);
         var store = new PlanStore(paths, clock);
         var plans = new PlanService(store, audit, inventory, winget, installers);

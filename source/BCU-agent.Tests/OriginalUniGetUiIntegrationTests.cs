@@ -58,9 +58,9 @@ public sealed class UniGetUiServiceTests
                 UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.16.2", "", "WinGet: winget", "winget", false, false),
                 UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "2.0.0", "2.1.0", "WinGet: contoso", "winget", true, true),
                 UniGetUiFixtures.MinimalPackage("Minimal", "Minimal.App")))
-            .Enqueue(UniGetUiFixtures.PackagesOutput(
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "2.0.0", "2.1.0", "WinGet: contoso", "winget", true, true)))
-            .Enqueue(UniGetUiFixtures.PackagesOutput())
+            .Enqueue(UniGetUiFixtures.UpdatesOutput())
             .Enqueue(UniGetUiFixtures.PackagesOutput(
                 UniGetUiFixtures.Package("7-Zip", "7zip.7zip", "26.07", "", "WinGet: winget", "winget", false, false)));
         var service = new UniGetUiService(runner, temp.Path);
@@ -457,12 +457,53 @@ public sealed class UniGetUiServiceTests
     }
 
     [TestMethod]
+    public async Task GetUpdatesAsync_UsesOfficialUpdatesArray_AndRejectsMisnamedPackageArrays()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+        var runner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "2.0.0", "2.1.0", "WinGet: contoso", "winget", true, true, "user")));
+        var service = new UniGetUiService(runner, temp.Path);
+
+        var official = await service.GetUpdatesAsync("winget", refresh: false);
+
+        Assert.IsTrue(official.Success, official.Error);
+        Assert.IsNotNull(official.Data);
+        Assert.AreEqual(1, official.Data!.Count);
+        Assert.AreEqual("Contoso Editor", official.Data[0].Name);
+        Assert.AreEqual("Contoso.Editor", official.Data[0].Id);
+        Assert.AreEqual("2.0.0", official.Data[0].Version);
+        Assert.AreEqual("2.1.0", official.Data[0].NewVersion);
+        Assert.AreEqual("WinGet: contoso", official.Data[0].Source);
+        Assert.AreEqual("winget", official.Data[0].Manager);
+        Assert.IsTrue(official.Data[0].IsUpgradable);
+        Assert.IsTrue(official.Data[0].SystemRestartPending);
+        CollectionAssert.AreEqual(new[] { "package", "updates", "--manager", "winget" }, runner.Calls[0].Arguments);
+
+        var legacy = await new UniGetUiService(
+            new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Legacy App", "Legacy.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false))),
+            temp.Path).GetUpdatesAsync("winget");
+        Assert.IsFalse(legacy.Success, "package updates must use the official updates array, not packages.");
+        Assert.IsNull(legacy.Data);
+        StringAssert.Contains(legacy.Error, "缺少 updates 列表");
+
+        var wrongArrayForInstalled = await new UniGetUiService(
+            new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Wrong Array", "Wrong.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false))),
+            temp.Path).GetInstalledAsync("winget");
+        Assert.IsFalse(wrongArrayForInstalled.Success, "installed packages must continue to require the packages array.");
+        Assert.IsNull(wrongArrayForInstalled.Data);
+        StringAssert.Contains(wrongArrayForInstalled.Error, "缺少 packages 列表");
+    }
+
+    [TestMethod]
     public async Task UpdateManager_UsesFixedUpdateManagerCommandThenRefreshesAndVerifiesExpectedTargets()
     {
         using var temp = new UniGetUiTestTempDirectory();
         var runner = new UniGetUiTestRunner()
             .Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 2, succeeded: 2))
-            .Enqueue(UniGetUiFixtures.PackagesOutput(
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
         var service = new UniGetUiService(runner, temp.Path);
 
@@ -492,7 +533,7 @@ public sealed class UniGetUiServiceTests
         using var temp = new UniGetUiTestTempDirectory();
         var emptyRunner = new UniGetUiTestRunner()
             .Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 2, succeeded: 2))
-            .Enqueue(UniGetUiFixtures.PackagesOutput());
+            .Enqueue(UniGetUiFixtures.UpdatesOutput());
         var verified = await new UniGetUiService(emptyRunner, temp.Path).UpdateManagerAsync("winget");
         Assert.AreEqual(UniGetUiVerificationStatus.Verified, verified.Verification, verified.Error);
         Assert.AreEqual(0, verified.RemainingUpdates.Count);
@@ -500,7 +541,7 @@ public sealed class UniGetUiServiceTests
 
         var nonEmptyRunner = new UniGetUiTestRunner()
             .Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 1, succeeded: 1))
-            .Enqueue(UniGetUiFixtures.PackagesOutput(
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "2.0.0", "2.1.0", "WinGet: contoso", "winget", true, false)));
         var unverified = await new UniGetUiService(nonEmptyRunner, temp.Path).UpdateManagerAsync("winget");
         Assert.AreEqual(UniGetUiVerificationStatus.Unverified, unverified.Verification);
@@ -511,7 +552,7 @@ public sealed class UniGetUiServiceTests
 
         var blankIdsRunner = new UniGetUiTestRunner()
             .Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 1, succeeded: 1))
-            .Enqueue(UniGetUiFixtures.PackagesOutput(
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "2.0.0", "2.1.0", "WinGet: contoso", "winget", true, false)));
         var blankIds = await new UniGetUiService(blankIdsRunner, temp.Path).UpdateManagerAsync("winget", new[] { "", "   " });
         Assert.AreEqual(UniGetUiVerificationStatus.Unverified, blankIds.Verification, "Blank expected IDs must not make an unverified refresh appear verified.");
@@ -525,7 +566,7 @@ public sealed class UniGetUiServiceTests
         using var temp = new UniGetUiTestTempDirectory();
         var stillRunner = new UniGetUiTestRunner()
             .Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 2, succeeded: 2))
-            .Enqueue(UniGetUiFixtures.PackagesOutput(
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.16.2", "1.17.0", "WinGet: winget", "winget", true, false),
                 UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
         var still = await new UniGetUiService(stillRunner, temp.Path).UpdateManagerAsync("winget", new[] { "Obsidian.Obsidian" });
@@ -1173,7 +1214,7 @@ public sealed class OriginalUniGetUiDialogTests
             StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "未执行升级");
             Assert.AreEqual(6, runner.Calls.Count, "Update-all must require a prior updates check instead of silently querying or upgrading.");
 
-            runner.Enqueue(UniGetUiFixtures.PackagesOutput(
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
                 UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "1.0.0", "1.1.0", "WinGet: contoso", "winget", true, true)));
             WaitForTask(InvokeTask(form, "CheckUniGetuiUpdatesAsync"));
@@ -1212,7 +1253,7 @@ public sealed class OriginalUniGetUiDialogTests
 
             allowAction = true;
             runner.Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 2, succeeded: 2));
-            runner.Enqueue(UniGetUiFixtures.PackagesOutput(
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
             WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiManagerAsync"));
             Assert.AreEqual(4, confirmCalls);
@@ -1609,7 +1650,8 @@ internal static class UniGetUiFixtures
         string source,
         string manager,
         bool isUpgradable,
-        bool systemRestartPending = false) =>
+        bool systemRestartPending = false,
+        string? reportedScope = null) =>
         new
         {
             name,
@@ -1618,6 +1660,7 @@ internal static class UniGetUiFixtures
             newVersion,
             source,
             manager,
+            reportedScope,
             isUpgradable,
             systemRestartPending
         };
@@ -1626,6 +1669,9 @@ internal static class UniGetUiFixtures
 
     public static ProcessOutput PackagesOutput(params object[] packages) =>
         new(0, Json(new { status = "success", packages }), string.Empty);
+
+    public static ProcessOutput UpdatesOutput(params object[] updates) =>
+        new(0, Json(new { status = "success", updates }), string.Empty);
 
     public static ProcessOutput InstallOutput(string id, string? version, string manager = "winget")
     {

@@ -9,12 +9,15 @@ namespace BCU_agent;
 
 /// <summary>
 /// Typed GitHub gateway backed by the official Octokit.NET SDK. Production read-only release
-/// checks go through this instead of hand-written REST/JSON transport. Raw transport remains in
-/// GitHubUpdateService only for the existing exact-tag upgrade path (which also consumes
-/// publisher SHA256 digests not exposed by Octokit 14) and legacy injected test factories.
+/// checks (latest and exact-tag), repository search and asset mapping go through this instead of
+/// hand-written REST/JSON transport. Octokit 14's ReleaseAsset model does not expose GitHub's
+/// publisher digest field, so mapped assets carry DigestSha256 = null; callers must rely on the
+/// downloaded SHA256, declared size and valid Authenticode evidence instead.
 /// </summary>
-public sealed class OctokitGitHubGateway : IGitHubLatestReleaseGateway, IGitHubRepositorySearchGateway
+public sealed class OctokitGitHubGateway : IGitHubLatestReleaseGateway, IGitHubExactReleaseGateway, IGitHubRepositorySearchGateway
 {
+    /// <summary>Failure detail used when Octokit returns a release whose tag differs from the exact request.</summary>
+    public const string TagMismatchDetail = "TAG_MISMATCH";
     private readonly IGitHubClient _client;
 
     public OctokitGitHubGateway(string? token = null)
@@ -35,110 +38,106 @@ public sealed class OctokitGitHubGateway : IGitHubLatestReleaseGateway, IGitHubR
         return client;
     }
 
-    public async Task<GitHubGatewayResult<GitHubLatestRelease>> GetLatestReleaseAsync(
+    public Task<GitHubGatewayResult<GitHubLatestRelease>> GetLatestReleaseAsync(
         GitHubRepositoryMapping repository, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            var release = await _client.Repository.Release.GetLatest(repository.Owner, repository.Repository)
-                .WaitAsync(cancellationToken).ConfigureAwait(false);
-            return GitHubGatewayResult<GitHubLatestRelease>.Ok(MapRelease(release, repository));
-        }
-        catch (OperationCanceledException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Cancelled);
-        }
-        catch (RateLimitExceededException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.RateLimited);
-        }
-        catch (SecondaryRateLimitExceededException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.RateLimited);
-        }
-        catch (NotFoundException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.NotFound);
-        }
-        catch (ForbiddenException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Forbidden);
-        }
-        catch (AuthorizationException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Forbidden);
-        }
-        catch (ApiException ex)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.ApiError, "GitHub API " + ex.StatusCode);
-        }
-        catch (HttpRequestException)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Network);
-        }
-        catch (Exception)
-        {
-            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Unknown);
-        }
+        if (repository == null)
+            return Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Unknown, "A GitHub repository mapping is required."));
+        return ExecuteAsync(
+            () => _client.Repository.Release.GetLatest(repository.Owner, repository.Repository),
+            release => MapRelease(release, repository),
+            cancellationToken);
     }
 
-    public async Task<GitHubGatewayResult<GitHubRepositorySearchPage>> SearchRepositoriesAsync(
+    public async Task<GitHubGatewayResult<GitHubLatestRelease>> GetReleaseByTagAsync(
+        GitHubRepositoryMapping repository, string tag, CancellationToken cancellationToken = default)
+    {
+        if (repository == null)
+            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Unknown, "A GitHub repository mapping is required.");
+        var normalizedTag = tag?.Trim();
+        if (string.IsNullOrEmpty(normalizedTag))
+            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.Unknown, "A release tag is required.");
+        // Octokit's high-level release client does not accept a CancellationToken; WaitAsync below
+        // cancels the caller's wait and maps it to the unified Cancelled failure.
+        var result = await ExecuteAsync(
+            () => _client.Repository.Release.Get(repository.Owner, repository.Repository, normalizedTag),
+            release => MapRelease(release, repository),
+            cancellationToken).ConfigureAwait(false);
+        if (result.Succeeded && result.Value != null
+            && !string.Equals(result.Value.TagName?.Trim(), normalizedTag, StringComparison.Ordinal))
+        {
+            return GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.ApiError, TagMismatchDetail);
+        }
+        return result;
+    }
+
+    public Task<GitHubGatewayResult<GitHubRepositorySearchPage>> SearchRepositoriesAsync(
         string query, int perPage, CancellationToken cancellationToken = default)
+    {
+        var request = new SearchRepositoriesRequest(query) { PerPage = perPage };
+        return ExecuteAsync(
+            () => _client.Search.SearchRepo(request),
+            page => new GitHubRepositorySearchPage(
+                page.Items
+                    .Where(r => !string.IsNullOrWhiteSpace(r.FullName) && r.Owner != null && !string.IsNullOrWhiteSpace(r.Owner.Login))
+                    .Select(r => new GitHubRepositorySearchItem(
+                        r.Owner.Login,
+                        r.Name,
+                        r.FullName,
+                        r.Description ?? string.Empty,
+                        r.HtmlUrl ?? string.Empty,
+                        r.StargazersCount,
+                        r.Language,
+                        r.UpdatedAt))
+                    .ToArray(),
+                page.TotalCount,
+                page.IncompleteResults),
+            cancellationToken);
+    }
+
+    private async Task<GitHubGatewayResult<TResult>> ExecuteAsync<TSource, TResult>(
+        Func<Task<TSource>> request, Func<TSource, TResult> map, CancellationToken cancellationToken)
     {
         try
         {
-            var request = new SearchRepositoriesRequest(query) { PerPage = perPage };
-            var page = await _client.Search.SearchRepo(request).WaitAsync(cancellationToken).ConfigureAwait(false);
-            var items = page.Items
-                .Where(r => !string.IsNullOrWhiteSpace(r.FullName) && r.Owner != null && !string.IsNullOrWhiteSpace(r.Owner.Login))
-                .Select(r => new GitHubRepositorySearchItem(
-                    r.Owner.Login,
-                    r.Name,
-                    r.FullName,
-                    r.Description ?? string.Empty,
-                    r.HtmlUrl ?? string.Empty,
-                    r.StargazersCount,
-                    r.Language,
-                    r.UpdatedAt))
-                .ToArray();
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Ok(
-                new GitHubRepositorySearchPage(items, page.TotalCount, page.IncompleteResults));
+            var value = await request().WaitAsync(cancellationToken).ConfigureAwait(false);
+            return GitHubGatewayResult<TResult>.Ok(map(value));
         }
         catch (OperationCanceledException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.Cancelled);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.Cancelled);
         }
         catch (RateLimitExceededException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.RateLimited);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.RateLimited);
         }
         catch (SecondaryRateLimitExceededException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.RateLimited);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.RateLimited);
         }
         catch (NotFoundException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.NotFound);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.NotFound);
         }
         catch (ForbiddenException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.Forbidden);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.Forbidden);
         }
         catch (AuthorizationException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.Forbidden);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.Forbidden);
         }
         catch (ApiException ex)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.ApiError, "GitHub API " + ex.StatusCode);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.ApiError, "GitHub API " + (int)ex.StatusCode);
         }
         catch (HttpRequestException)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.Network);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.Network);
         }
         catch (Exception)
         {
-            return GitHubGatewayResult<GitHubRepositorySearchPage>.Fail(GitHubGatewayFailure.Unknown);
+            return GitHubGatewayResult<TResult>.Fail(GitHubGatewayFailure.Unknown);
         }
     }
 
@@ -149,22 +148,30 @@ public sealed class OctokitGitHubGateway : IGitHubLatestReleaseGateway, IGitHubR
         {
             if (string.IsNullOrWhiteSpace(asset.Name) || string.IsNullOrWhiteSpace(asset.BrowserDownloadUrl))
                 continue;
-            if (!Uri.TryCreate(asset.BrowserDownloadUrl.Trim(), UriKind.Absolute, out var uri)
-                || uri.Scheme != Uri.UriSchemeHttps || !IsGitHubAssetHost(uri.Host))
+            if (!GitHubReleaseEvidencePolicy.TryNormalizeAssetDownloadUrl(asset.BrowserDownloadUrl, out var normalizedUrl))
                 continue;
-            assets.Add(new GitHubGatewayAsset(asset.Name.Trim(), asset.Size, uri.AbsoluteUri, null));
+            // Octokit 14's ReleaseAsset does not expose GitHub's digest field. Never invent a
+            // publisher digest or issue a second hand-written request for it.
+            assets.Add(new GitHubGatewayAsset(asset.Name.Trim(), asset.Size, normalizedUrl, null));
         }
         return new GitHubLatestRelease(
             release.TagName,
             release.Name,
-            SanitizeReleaseUrl(release.HtmlUrl, repository),
+            GitHubReleaseEvidencePolicy.SanitizeReleaseUrl(release.HtmlUrl, repository),
             release.PublishedAt,
             release.Draft,
             release.Prerelease,
             assets);
     }
+}
 
-    private static string? SanitizeReleaseUrl(string? raw, GitHubRepositoryMapping repository)
+/// <summary>
+/// Shared evidence rules for typed GitHub release gateways and the update service. These are pure
+/// checks on URL strings returned by a gateway; no network operation is performed here.
+/// </summary>
+internal static class GitHubReleaseEvidencePolicy
+{
+    internal static string? SanitizeReleaseUrl(string? raw, GitHubRepositoryMapping repository)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
@@ -173,6 +180,17 @@ public sealed class OctokitGitHubGateway : IGitHubLatestReleaseGateway, IGitHubR
         if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return null;
         var prefix = $"/{repository.Owner}/{repository.Repository}/releases/";
         return uri.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? uri.AbsoluteUri : null;
+    }
+
+    internal static bool TryNormalizeAssetDownloadUrl(string? raw, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps || !IsGitHubAssetHost(uri.Host))
+            return false;
+        normalized = uri.AbsoluteUri;
+        return true;
     }
 
     private static bool IsGitHubAssetHost(string host) =>
@@ -213,6 +231,12 @@ public sealed record GitHubLatestRelease(
 public interface IGitHubLatestReleaseGateway
 {
     Task<GitHubGatewayResult<GitHubLatestRelease>> GetLatestReleaseAsync(GitHubRepositoryMapping repository, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Exact-tag release query used by the protected explicit GitHub upgrade path.</summary>
+public interface IGitHubExactReleaseGateway
+{
+    Task<GitHubGatewayResult<GitHubLatestRelease>> GetReleaseByTagAsync(GitHubRepositoryMapping repository, string tag, CancellationToken cancellationToken = default);
 }
 
 public sealed record GitHubRepositorySearchItem(string Owner, string Name, string FullName, string Description, string HtmlUrl, int Stars, string? Language, DateTimeOffset UpdatedAt);

@@ -8,11 +8,12 @@
 
 - 仓库是用户 `wohusaixing/Bulk-Crap-Uninstaller` 的 GitHub fork；本地完整克隆，`origin` 指向该 fork，本地 `master` 共 1711 个提交，HEAD `30da6093` 是上游基线。上游项目内容、历史与既有 WinForms/console 都在，不是空壳重建。
 - 上游已有完整的人类 GUI 与清理界面（例如 `source/BulkCrapUninstaller/Forms/Windows/JunkRemoveWindow.cs`、`UninstallProgressWindow.cs`），但尚未接入本轮新增的受保护执行/候选模型。**下一步涉及清理 UI/语义时必须先读这些现有实现，再设计共享模型；不能假装上游不存在、闷头重造。**
-- 已在 DSH 实际接入可用的只有**只读盘点 + 预览计划**（9 个 MCP 工具）；真实软件变更入口尚未交付。
+- 已在 DSH 实际接入可用的有 **13 个只读 MCP 工具**：只读盘点/预览计划 9 个，加上 UniGetUI 只读发现 4 个（`unigetui_list_managers/search/updates/installed`，已从 DSH 实际调用并返回真实 Winget/管理器数据，不遗留 headless 进程）。AI 仍没有安装/升级/卸载/清理写入工具；真实软件变更只通过原版人类确认界面或受保护宿主。
 - 实验宿主状态机、Windows 适配与隔离原语已存在并可编译，且生产宿主卸载入口已接入**同会话清理垂直切片**：卸载 Verified 后，用宿主预先捕获的输入副本+最新完整已安装列表扫描候选，由宿主清理审阅窗展示默认勾选/需复核/不支持，对用户选中且已支持的普通文件、受限同卷普通目录、受支持类型的注册表键/值执行隔离备份删除。**但宿主未安装、未生产签名、未做真实 UAC/ACL/VM 或端到端破坏性验收；注册表只经 HKCU 随机测试键验证，未对真实 HKLM/软件项执行；目录并发保护/完整 NTFS 属性备用数据流仍有明确限制；清理窗仅编译未真人验收。** 单测不是这些验收的替代品。
 - 用户已明确授权的真实机器目标只有当时点名的那些；核验目标是否可恢复后，通过软件自己的卸载程序做了手工卸载，Claude 官方卸载留下的孤立目录/断链快捷方式经用户再次确认后送入回收站。这些是**手工操作记录，不是自动宿主已可用证据**；具体机器软件清单/路径不写进 tracked 产品文档。
 - 当前交付已在用户持续批准下提交并推送个人 fork；未经用户明确要求不 commit/push。
-- 方案 A 自签名开发版一体安装包已构建到忽略目录 `artifacts/installer/BCU-Agent-Dev.zip`（144.1 MB，SHA256 `6eb480f1d0986d95643801e4f0df48771cfe8ffafe1ac7a9105b5ee4fbdd5899`），打包原版最新构建、自包含 x64 宿主、UniGetUI v2027.1.0、Octokit 与受保护卸载脚本；尚未在管理员上下文真实安装/卸载，也未做 UAC/ACL/签名信任/宿主启动的真机验收。正式分发仍需受信任证书。**当前机器没有部署宿主、没有安装此开发包、没有导入测试证书。**
+- 方案 A 自签名开发版一体安装包已构建到忽略目录 `artifacts/installer/BCU-Agent-Dev.zip`（144.1 MB，SHA256 `8b835188878d5d8ea6a766875f741330485c52e648e6e31a520b37e7b87ed6cc`），打包原版最新构建、自包含 x64 宿主、UniGetUI v2027.1.0、Octokit 与受保护卸载脚本；尚未在管理员上下文真实安装/卸载，也未做 UAC/ACL/签名信任/宿主启动的真机验收。正式分发仍需受信任证书。**当前机器没有部署宿主、没有安装此开发包、没有导入测试证书。**
+- 安装包经独立安全审查发现预植 marker/旧 DACL/32 位 PowerShell/PATH signtool/不完整回滚等问题后全部修复：读取 marker 前校验已有目录 owner/DACL/reparse 并拒绝普通用户可预植目录；.NET 重建每对象全新受保护 DACL 并读回；证书按实际 My 私钥/主体/代码签名 EKU 身份校验后才复用/清理；升级前备份旧 app/host/卸载脚本/注册表/marker 并回滚；卸载脚本固定在受保护 Program Files，ARP `UninstallString` 经 `-Verb RunAs` 自提权；64 位进程强制；signtool 仅从受保护 Program Files 且 Microsoft 有效签名路径解析。最终包 758 文件（754 payload），清单全量匹配；UniGetUI 始终从固定官方归档重建为 87 文件干净便携包，不含本机 `Settings`/缓存/会话日志；PS5.1/7 AST 0 错误，非管理员运行安装/卸载 exit 1。真实管理员安装/UAC/ACL 写入/签名信任/卸载自删仍未动态验证。
 
 ## 2. 用户已确认的产品语义
 
@@ -33,12 +34,12 @@
 
 | 项目 | 责任 | 现状 |
 | --- | --- | --- |
-| `BCU-agent.Shared` | 共享只读/领域核心：`AgentRuntime`、盘点、`AppRecord`/身份、Winget/Scoop/GitHub、安装包检查/下载策略、计划模型/生成、审计/基础设施、`CleanupCandidatePolicy` | 已抽出；依赖 `UninstallTools` 与 Octokit.NET 14；新增 `UniGetUiService`/`UniGetUiSessionManager`（固定参数调用官方 headless CLI、写入回读核验）与 `GitHubOctokit`（生产只读 Release 查询/仓库搜索），不引用 WinForms 入口或 CLI/MCP |
-| `BCU-agent` | 薄入口：CLI + stdio MCP（`Program`、`CliFrontend`、`McpServer`、参数解析） | 只依赖 Shared；DSH 只读工具 |
-| `BulkCrapUninstaller`（原版） | **目标人类主界面**；保留原版主窗口/列表/筛选/主题/交互 | 已降权 `asInvoker` 并可普通权限启动扫描；强制安全模式锁旧写入，普通/静默/右键/双击/MSI 普通卸载改接受保护宿主。安全工具下原生中文对话框：**检查所选应用更新（只读）**（GitHub/Scoop 只读 + 受限 GitHub 显式升级）、**安装与升级**（默认页 **UniGetUI 多管理器聚合**：搜索/可更新检查/确认安装/按管理器升级全部，官方后端自处理权限；保留已验证安装包与自定义 Winget 两页）、**结果、审计与恢复**、**GitHub 仓库搜索（Octokit，只读）**（真实搜索 10 条结果并选中显示完整详情，规范 URL 仅打开/复制）。200% DPI 截图通过；全套 268 项通过。宿主未部署，受保护动作未真实 UAC；UniGetUI install/update 仅 fake 测试未真装/真升级；Scoop 通过 UniGetUI 支持情况取决于是否安装启用，独立清理未加原版菜单 |
+| `BCU-agent.Shared` | 共享只读/领域核心：`AgentRuntime`、盘点、`AppRecord`/身份、Winget/Scoop/GitHub、安装包检查/下载策略、计划模型/生成、审计/基础设施、`CleanupCandidatePolicy` | 已抽出；依赖 `UninstallTools` 与 Octokit.NET 14；新增 `UniGetUiService`/`UniGetUiSessionManager`（固定参数调用官方 headless CLI、写入回读核验）与 `GitHubOctokit`（生产最新/exact-tag Release 与仓库搜索全部走 Octokit，已无手写 GitHub HTTP；exact-tag 因 Octokit 14 不暴露 publisher digest 而 DigestSha256=null，Host 仍依赖实际 SHA256/大小/有效签名；UniGetUI updates 官方数组解析已修复），不引用 WinForms 入口或 CLI/MCP |
+| `BCU-agent` | 薄入口：CLI + stdio MCP（`Program`、`CliFrontend`、`McpServer`、参数解析） | 只依赖 Shared；DSH 13 个只读工具（9 盘点/预览 + 4 UniGetUI 发现），无写入工具 |
+| `BulkCrapUninstaller`（原版） | **目标人类主界面**；保留原版主窗口/列表/筛选/主题/交互 | 已降权 `asInvoker` 并可普通权限启动扫描；强制安全模式锁旧写入，普通/静默/右键/双击/MSI 普通卸载改接受保护宿主。安全工具下原生中文对话框：**检查所选应用更新（只读）**（GitHub/Scoop 只读 + 受限 GitHub 显式升级）、**安装与升级**（默认页 **UniGetUI 多管理器聚合**：搜索/可更新检查/确认安装/按管理器升级全部，官方后端自处理权限；保留已验证安装包与自定义 Winget 两页）、**结果、审计与恢复**、**GitHub 仓库搜索（Octokit，只读）**（真实搜索 10 条结果并选中显示完整详情，规范 URL 仅打开/复制）。200% DPI 截图通过；全套 301 项通过；UniGetUI 可更新列表按官方 `updates` 字段解析已修复。宿主未部署，受保护动作未真实 UAC；UniGetUI install/update 仅 fake 测试未真装/真升级；Scoop 通过 UniGetUI 支持情况取决于是否安装启用，独立清理未加原版菜单 |
 | `BCU-agent.Gui` | 过渡原型（冻结，不再作为最终外壳/不继续扩展） | 四个主中文页签的普通权限工作台，保留历史验证；其 `HostLaunchPolicy` 已移入 Shared 供原版复用。方向已改为融入原版 BCU |
-| `BCU-agent.Host` | 唯一受保护变更者，独立 UAC 进程 | 实验生产入口已接线：MSI/Inno/NSIS/InstallShield/Unknown 直接 EXE、SdbInst、受限 WindowsFeature、受限 StoreApp/MSIX、Winget 安装/卸载/显式升级、签名文件安装、GitHub 显式升级；确认窗体、审计/锁、同会话残留候选审阅与文件/受限目录/注册表隔离恢复；清理硬保护/ADS 拒绝。未真实部署/UAC 验收，未接入 MCP |
-| `BCU-agent.Tests` | MSTest | 最新 268 通过；覆盖真实只读 MCP 子进程、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、Octokit 网关/搜索缓存、UniGetUI CLI 白名单/回读核验/会话生命周期/对话框闭环、原型 GUI、原版受保护卸载/强制安全模式/降权/卸载改接/旧入口门控、原版更新/结果/恢复/安装/Winget/GitHub 搜索对话框门控与 200% DPI 布局；执行路径除只读 MCP/Octokit/UniGetUI 冒烟与 GitHub 搜索界面为真实外，写入全 fake，不是 UAC/VM 验收或真实安装/升级 |
+| `BCU-agent.Host` | 唯一受保护变更者，独立 UAC 进程 | 实验生产入口已接线：MSI/Inno/NSIS/InstallShield/Unknown 直接 EXE、SdbInst、受限 WindowsFeature、受限 StoreApp/MSIX、Winget 安装/卸载/显式升级、签名文件安装、GitHub 显式升级；确认窗体、审计/锁、同会话残留候选审阅与文件/受限目录/注册表隔离恢复；清理硬保护/ADS 拒绝；HostRuntimeGuard 写权限判定已修复为仅原子写位（不再把合法 Users RX/Synchronize 误判）并加回归。未真实部署/UAC 验收，未接入 MCP |
+| `BCU-agent.Tests` | MSTest | 最新 301 通过；覆盖真实只读 MCP 子进程（13 工具）、UniGetUI 只读 AI CLI/MCP、Octokit 离线 transport/exact-tag、宿主 ACL 写位误判回归、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、Octokit 网关/搜索缓存、UniGetUI CLI 白名单/回读核验/会话生命周期/对话框闭环、原型 GUI、原版受保护卸载/强制安全模式/降权/卸载改接/旧入口门控、原版更新/结果/恢复/安装/Winget/GitHub 搜索对话框门控与 200% DPI 布局；执行路径除只读 MCP/Octokit/UniGetUI 冒烟与 GitHub 搜索界面为真实外，写入全 fake，不是 UAC/VM 验收或真实安装/升级 |
 
 明确已消除的依赖：`BCU-agent.Host.csproj` 与 `BCU-agent.Gui.csproj` 现在只引用 `BCU-agent.Shared`，不再引用 `BCU-agent` 可执行项目。`BCU-agent` 只剩入口适配。`AgentRuntime.cs` 位于 Shared，是共享只读服务组合根。
 
@@ -74,7 +75,7 @@
 4. 目录隔离已接入实验流程并有临时目录树测试；注册表键/值隔离也已接入，53 项通过，随机 HKCU 测试键覆盖 SZ/EXPAND_SZ/DWORD/QWORD/BINARY/MULTI_SZ 备份删除恢复、整键树恢复、原位置重装/值变化拒绝覆盖、测试前缀外拒绝；REG_NONE/REG_DWORD_BIG_ENDIAN 未单独往返测试，LINK/RESOURCE_LIST/未知类型不支持拒绝；备份不含/恢复 ACL、owner、security descriptor。仍未过真实 UAC/VM 验收；目录限制见 `docs/cleanup-design.md` 与实现：重复捕获+移动前比对非整树持锁，拒绝 reparse/硬链接/加密/稀疏等，未检测隐藏 ADS，不保留全部 NTFS 元数据。
 5. Winget 执行路径已写入 `WingetInstallHost` 并接入宿主生产命令 `install-winget --id <exact-id> --version <exact-version> [--source <registered-source>]`。按用户最新澄清：任意已注册源（自定义/第三方）、多安装器、缺 SHA256 的包都可展示证据/风险并经用户确认，不再因非官方/多安装器/缺哈希硬拒；坏格式哈希/非法源名/非 HTTPS 仍拒绝。执行仍固定 exact id/version/source、不升级已装包、不传任意 installer-index/force/silent 等参数；来源元数据或 manifest 在确认后变化返回 PLAN_STALE。归因不匹配只 Unverified。GUI Winget 页执行入口目前固定 `--id --version` 只走默认 winget 源，自定义源仅宿主 CLI 可选；需接入 GUI 源选择。本机另以官方 Winget CLI 做了真实安装→卸载验收（选择 portable 包，无需 UAC；只读/安装结果/卸载后状态均核对），这是手工工具验收不是宿主生产入口验收；宿主仍未部署/UAC 实测，测试为 fake gateway。
 
-6. 安装/升级不再逐个重写管理器：`UniGetUiService`/`UniGetUiSessionManager` 调用随包内置的官方 UniGetUI v2027.1.0 headless CLI，原版默认页已真实连接并显示管理器；GitHub 默认发布查询与仓库搜索使用官方 Octokit.NET 14，原版 GitHub 搜索菜单已真实联网只读验证。真实 UniGetUI 安装/升级仍待一次性 VM 验证（安装/升级会由 UniGetUI/官方包管理器自行处理 UAC，不经过 BCU 宿主）；手写 GitHub raw HTTP 暂留 exact-tag digest 与旧测试，后续清除。方案 A 自签名开发包与脚本已构建、静态校验与包体全量 SHA256 读回通过；管理员真机安装/UAC/ACL/签名/卸载路径未验证，不在当前机器执行。
+6. 安装/升级不再逐个重写管理器：`UniGetUiService`/`UniGetUiSessionManager` 调用随包内置的官方 UniGetUI v2027.1.0 headless CLI，原版默认页已真实连接并显示管理器；GitHub 默认发布查询与仓库搜索使用官方 Octokit.NET 14，原版 GitHub 搜索菜单已真实联网只读验证。真实 UniGetUI 安装/升级仍待一次性 VM 验证（安装/升级会由 UniGetUI/官方包管理器自行处理 UAC，不经过 BCU 宿主）；手写 GitHub raw HTTP 已完全删除，最新与 exact-tag 均走官方 Octokit.NET；exact-tag 因 SDK 不暴露 digest 而为 null，并在 Host 确认页如实警示。UniGetUI 的官方 `updates` 数组解析修复后，AI CLI 与 DSH MCP 真实调用 `unigetui-updates`/`unigetui-installed` 成功且无残留进程。方案 A 自签名开发包与脚本已构建、静态校验与包体全量 SHA256 读回通过；管理员真机安装/UAC/ACL/签名/卸载路径未验证，不在当前机器执行。
 
 不要重复的坏模式：只因为评审/用户指出一个点就再加一个策略、项目或测试，却不接通端到端；不要将默认勾选规则当作删除授权；不要只报告测试数量来暗示完成；不要在未读上游已有功能时重造命名相似但语义更弱的界面。
 

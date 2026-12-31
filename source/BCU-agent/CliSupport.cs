@@ -12,7 +12,7 @@ public sealed class ParsedArguments
 {
     private static readonly HashSet<string> BooleanOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "refresh", "quiet", "allowUnsigned", "help"
+        "refresh", "noRefresh", "quiet", "allowUnsigned", "help"
     };
 
     private readonly Dictionary<string, List<string>> _values;
@@ -79,6 +79,8 @@ public sealed class ParsedArguments
     }
 
     public bool Has(string key) => _values.ContainsKey(key) && Get(key) == "true";
+
+    public bool IsSpecified(string key) => _values.ContainsKey(key);
 
     public string Get(string key)
     {

@@ -3,8 +3,6 @@
     Apache License Version 2.0
 */
 
-using System.Net;
-using System.Text;
 using BCU_agent;
 using BCU_agent.Host;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -237,34 +235,51 @@ public sealed class HostGitHubUpgradeTests
     }
 
     [TestMethod]
-    public async Task Service_GetReleaseByTagUsesExactApiPathAndParsesDigestOrMalformedDigest()
+    public async Task Service_GetReleaseByTagUsesTypedGatewayFiltersAssetsAndRejectsTagMismatch()
     {
-        const string json = """
+        var gateway = new SharedReleaseGateway
         {
-          "tag_name":"v1.4.0", "name":"Demo 1.4", "draft":false, "prerelease":false,
-          "published_at":"2026-12-30T10:00:00Z",
-          "html_url":"https://github.com/acme/demo/releases/tag/v1.4.0",
-          "assets":[
-            {"name":"demo.msi","size":100,"browser_download_url":"https://github.com/acme/demo/releases/download/v1.4.0/demo.msi","digest":"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-            {"name":"bad.msi","size":100,"browser_download_url":"https://github.com/acme/demo/releases/download/v1.4.0/bad.msi","digest":"sha256:nope"}
-          ]
-        }
-        """;
-        var handler = new StubHandler(json);
-        var service = new GitHubUpdateService(() => new HttpClient(handler, false));
+            Handler = (repo, tag, _) =>
+            {
+                Assert.AreEqual("acme", repo.Owner);
+                Assert.AreEqual("demo", repo.Repository);
+                Assert.AreEqual("v1.4.0", tag);
+                return Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Ok(new GitHubLatestRelease(
+                    "v1.4.0", "Demo 1.4", "https://github.com/acme/demo/releases/tag/v1.4.0",
+                    DateTimeOffset.Parse("2026-12-30T10:00:00Z"), false, false,
+                    new[]
+                    {
+                        new GitHubGatewayAsset(Asset, 100, AssetUrl, null),
+                        new GitHubGatewayAsset("bad.msi", 100, "https://evil.test/bad.msi", null)
+                    })));
+            }
+        };
+        var service = new GitHubUpdateService(gateway, TimeSpan.FromSeconds(5));
         var result = await service.GetReleaseByTagAsync(new GitHubRepositoryMapping("acme", "demo"), "v1.4.0");
 
         Assert.IsTrue(result.Succeeded, result.Reason);
-        Assert.AreEqual("https://api.github.com/repos/acme/demo/releases/tags/v1.4.0", handler.LastUri);
         Assert.AreEqual("v1.4.0", result.Tag);
-        Assert.AreEqual(1, result.Assets.Count, "Malformed digest asset must not be presented as verified evidence.");
-        Assert.AreEqual(new string('a', 64), result.Assets[0].DigestSha256);
+        Assert.AreEqual("Demo 1.4", result.ReleaseName);
+        Assert.AreEqual("https://github.com/acme/demo/releases/tag/v1.4.0", result.ReleaseUrl);
+        Assert.AreEqual(DateTimeOffset.Parse("2026-12-30T10:00:00Z"), result.PublishedAtUtc);
+        Assert.AreEqual(1, result.Assets.Count, "Non-GitHub asset URLs must not be presented as evidence.");
+        Assert.AreEqual(Asset, result.Assets[0].Name);
+        Assert.AreEqual(100, result.Assets[0].Size);
+        Assert.IsNull(result.Assets[0].DigestSha256, "Octokit 14 does not expose a publisher digest.");
+        StringAssert.Contains(result.Reason, "Octokit 14 does not expose publisher digest");
+        Assert.AreEqual(1, gateway.Calls);
 
-        var redirect = await new GitHubUpdateService(() => new HttpClient(new StubHandler("{}", HttpStatusCode.Found), false)).GetReleaseByTagAsync(new GitHubRepositoryMapping("acme", "demo"), "v1.4.0");
-        Assert.IsFalse(redirect.Succeeded);
-        var tagMismatch = await new GitHubUpdateService(() => new HttpClient(new StubHandler("{\"tag_name\":\"v9.9.9\"}", HttpStatusCode.OK), false)).GetReleaseByTagAsync(new GitHubRepositoryMapping("acme", "demo"), "v1.4.0");
+        gateway.Handler = (_, _, _) => Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Ok(new GitHubLatestRelease(
+            "v9.9.9", "Wrong tag", null, null, false, false, Array.Empty<GitHubGatewayAsset>())));
+        var tagMismatch = await service.GetReleaseByTagAsync(new GitHubRepositoryMapping("acme", "demo"), "v1.4.0");
         Assert.IsFalse(tagMismatch.Succeeded);
         StringAssert.Contains(tagMismatch.Reason, "different release tag");
+
+        gateway.Handler = (_, _, _) => Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Fail(
+            GitHubGatewayFailure.ApiError, OctokitGitHubGateway.TagMismatchDetail));
+        var gatewayMismatch = await service.GetReleaseByTagAsync(new GitHubRepositoryMapping("acme", "demo"), "v1.4.0");
+        Assert.IsFalse(gatewayMismatch.Succeeded);
+        StringAssert.Contains(gatewayMismatch.Reason, "different release tag");
     }
 
     private static ApplicationUninstallerEntry App(string version, string? about = "https://github.com/acme/demo")
@@ -412,16 +427,21 @@ public sealed class HostGitHubUpgradeTests
         public void Finish(Guid attemptId, HostFinalStatus status, string detail) => Events.Add("finish:" + status);
     }
 
-    private sealed class StubHandler : HttpMessageHandler
+    private sealed class SharedReleaseGateway : IGitHubLatestReleaseGateway, IGitHubExactReleaseGateway
     {
-        private readonly string _body;
-        private readonly HttpStatusCode _status;
-        public StubHandler(string body, HttpStatusCode status = HttpStatusCode.OK) { _body = body; _status = status; }
-        public string? LastUri { get; private set; }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public Func<GitHubRepositoryMapping, string, CancellationToken, Task<GitHubGatewayResult<GitHubLatestRelease>>> Handler { get; set; } =
+            (_, _, _) => Task.FromResult(GitHubGatewayResult<GitHubLatestRelease>.Fail(GitHubGatewayFailure.NotFound));
+        public int Calls { get; private set; }
+
+        public Task<GitHubGatewayResult<GitHubLatestRelease>> GetLatestReleaseAsync(
+            GitHubRepositoryMapping repository, CancellationToken cancellationToken = default)
+            => throw new AssertFailedException("Latest-release lookup must not be called by this exact-tag test.");
+
+        public Task<GitHubGatewayResult<GitHubLatestRelease>> GetReleaseByTagAsync(
+            GitHubRepositoryMapping repository, string tag, CancellationToken cancellationToken = default)
         {
-            LastUri = request.RequestUri?.AbsoluteUri;
-            return Task.FromResult(new HttpResponseMessage(_status) { Content = new StringContent(_body, Encoding.UTF8, "application/json") });
+            Calls++;
+            return Handler(repository, tag, cancellationToken);
         }
     }
 }
