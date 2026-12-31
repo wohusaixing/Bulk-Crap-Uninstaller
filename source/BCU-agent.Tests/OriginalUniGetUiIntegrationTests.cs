@@ -446,6 +446,24 @@ public sealed class UniGetUiServiceTests
             Assert.IsFalse(string.IsNullOrWhiteSpace(result.Error), item.Name);
         }
 
+        var invalidSingleUpdates = new (string Name, string Manager, string Id, string? TargetVersion)[]
+        {
+            ("single update manager injection", "winget;calc", "Obsidian.Obsidian", "1.17.0"),
+            ("single update id option injection", "winget", "--force", "1.17.0"),
+            ("single update id traversal", "winget", "a..b", "1.17.0"),
+            ("single update empty target", "winget", "Obsidian.Obsidian", ""),
+            ("single update whitespace target", "winget", "Obsidian.Obsidian", "   "),
+            ("single update target injection", "winget", "Obsidian.Obsidian", "1.17.0 --force"),
+            ("single update target invalid chars", "winget", "Obsidian.Obsidian", "1.0 beta")
+        };
+        foreach (var item in invalidSingleUpdates)
+        {
+            var result = await service.UpdatePackageAsync(item.Manager, item.Id, item.TargetVersion!);
+            Assert.AreEqual(UniGetUiVerificationStatus.Failed, result.Verification, item.Name);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(result.Error), item.Name + " must expose a validation error.");
+            Assert.AreEqual(0, result.RemainingUpdates.Count, item.Name);
+        }
+
         var badUpdateManager = await service.UpdateManagerAsync("winget --force", new[] { "Obsidian.Obsidian" });
         Assert.AreEqual(UniGetUiVerificationStatus.Failed, badUpdateManager.Verification);
         var timeoutTooLow = await service.UpdateManagerAsync("winget", new[] { "Obsidian.Obsidian" }, 29);
@@ -454,6 +472,240 @@ public sealed class UniGetUiServiceTests
         var timeoutTooHigh = await service.UpdateManagerAsync("winget", new[] { "Obsidian.Obsidian" }, 7201);
         Assert.AreEqual(UniGetUiVerificationStatus.Failed, timeoutTooHigh.Verification);
         Assert.AreEqual(0, runner.Calls.Count, "Rejected inputs must never invoke uniget.exe.");
+    }
+
+    [TestMethod]
+    public async Task UpdatePackage_UsesFixedSinglePackageCommandThenVerifiesInstalledVersionAndDisappearance()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+        var runner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+            .Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Other", "Other.App", "1.0.0", "", "WinGet: winget", "winget", false, false),
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "", "WinGet: winget", "winget", false, false)))
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+        var service = new UniGetUiService(runner, temp.Path);
+
+        var result = await service.UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+
+        Assert.AreEqual(UniGetUiVerificationStatus.Verified, result.Verification, result.Error);
+        Assert.IsNull(result.Error);
+        StringAssert.Contains(result.Summary, "单包升级并已回读核验");
+        StringAssert.Contains(result.Summary, "Obsidian（Obsidian.Obsidian）");
+        StringAssert.Contains(result.Summary, "已升级至 1.17.0");
+        StringAssert.Contains(result.Summary, "其他剩余 1 项未动");
+        Assert.AreEqual(1, result.RemainingUpdates.Count);
+        Assert.AreEqual("Other.App", result.RemainingUpdates[0].Id);
+        Assert.AreEqual(3, runner.Calls.Count, "Single-package update must issue one fixed update command, then installed and updates read-backs.");
+        CollectionAssert.AreEqual(
+            new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
+            runner.Calls[0].Arguments);
+        Assert.AreEqual(TimeSpan.FromMinutes(6), runner.Calls[0].Timeout, "Process timeout must cover the official CLI wait limit with buffer.");
+        CollectionAssert.AreEqual(new[] { "package", "installed", "--manager", "winget" }, runner.Calls[1].Arguments);
+        CollectionAssert.AreEqual(new[] { "package", "updates", "--manager", "winget", "--refresh" }, runner.Calls[2].Arguments);
+        StringAssert.Contains(result.RawOutput, "[回读]");
+        foreach (var call in runner.Calls)
+        {
+            foreach (var forbidden in new[]
+            {
+                "--version", "--source", "--scope", "--skip-hash", "--force", "--interactive", "--elevated",
+                "update-manager", "update-all", "uninstall"
+            })
+                CollectionAssert.DoesNotContain(call.Arguments, forbidden);
+            Assert.AreEqual(service.CliExecutablePath, call.FileName);
+            Assert.AreEqual(service.BundleDirectory, call.WorkingDirectory);
+        }
+        Assert.AreEqual(1, runner.Calls.Count(c => c.Arguments.Length >= 2 && c.Arguments[0] == "package" && c.Arguments[1] == "update"),
+            "Single-package update must be submitted exactly once, without automatic retry.");
+        Assert.AreEqual(0, runner.Calls.Count(c => c.Arguments.Length >= 2 && c.Arguments[0] == "package" && c.Arguments[1] == "update-manager"));
+    }
+
+    [TestMethod]
+    public async Task UpdatePackage_TrimsTargetAndInstalledVersionAndMatchesIdentityCaseInsensitively()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+        var runner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatePackageOutput("OBSIDIAN.OBSIDIAN", "1.17.0", manager: "WINGET"))
+            .Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Obsidian", "OBSIDIAN.OBSIDIAN", " 1.17.0 ", "", "WinGet: winget", "WINGET", false, false)))
+            .Enqueue(UniGetUiFixtures.UpdatesOutput());
+        var service = new UniGetUiService(runner, temp.Path);
+
+        var result = await service.UpdatePackageAsync("winget", "Obsidian.Obsidian", " 1.17.0 ");
+
+        Assert.AreEqual(UniGetUiVerificationStatus.Verified, result.Verification, result.Error);
+        Assert.IsNull(result.Error);
+        Assert.AreEqual(0, result.RemainingUpdates.Count);
+        StringAssert.Contains(result.Summary, "OBSIDIAN.OBSIDIAN");
+        StringAssert.Contains(result.Summary, "已升级至 1.17.0");
+        StringAssert.Contains(result.Summary, "其他剩余 0 项未动");
+        Assert.AreEqual(3, runner.Calls.Count);
+        CollectionAssert.AreEqual(
+            new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
+            runner.Calls[0].Arguments,
+            "Expected target version is trimmed for validation/read-back; it must never be passed as --version.");
+    }
+
+    [TestMethod]
+    public async Task UpdatePackage_InstalledVersionMismatchOrMissingIdentityIsUnverified_NeverRetried()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+        var scenarios = new (string Name, UniGetUiTestRunner Runner, string ExpectedSummary, string ExpectedError)[]
+        {
+            (
+                "installed-version-old",
+                new UniGetUiTestRunner()
+                    .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+                    .Enqueue(UniGetUiFixtures.PackagesOutput(
+                        UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.16.2", "", "WinGet: winget", "winget", false, false)))
+                    .Enqueue(UniGetUiFixtures.UpdatesOutput(
+                        UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false))),
+                "回读已安装版本为 1.16.2，与目标新版本 1.17.0 不一致",
+                "不一致"
+            ),
+            (
+                "installed-wrong-manager",
+                new UniGetUiTestRunner()
+                    .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+                    .Enqueue(UniGetUiFixtures.PackagesOutput(
+                        UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "", "Scoop: main", "scoop", false, false)))
+                    .Enqueue(UniGetUiFixtures.UpdatesOutput()),
+                "回读已安装列表未找到 Obsidian.Obsidian",
+                "未找到"
+            ),
+            (
+                "installed-wrong-id",
+                new UniGetUiTestRunner()
+                    .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+                    .Enqueue(UniGetUiFixtures.PackagesOutput(
+                        UniGetUiFixtures.Package("Different", "Different.App", "1.17.0", "", "WinGet: winget", "winget", false, false)))
+                    .Enqueue(UniGetUiFixtures.UpdatesOutput()),
+                "回读已安装列表未找到 Obsidian.Obsidian",
+                "未找到"
+            )
+        };
+
+        foreach (var item in scenarios)
+        {
+            var result = await new UniGetUiService(item.Runner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+            Assert.AreEqual(UniGetUiVerificationStatus.Unverified, result.Verification, item.Name);
+            Assert.IsNotNull(result.Error, item.Name + " must expose the verification problem.");
+            StringAssert.Contains(result.Error, item.ExpectedError, item.Name);
+            StringAssert.Contains(result.Summary, item.ExpectedSummary, item.Name);
+            StringAssert.Contains(result.Summary, "结果未验证，不自动重试", item.Name);
+            StringAssert.Contains(result.RawOutput, "[回读]", item.Name);
+            Assert.AreEqual(3, item.Runner.Calls.Count, item.Name + " must read back both lists and never retry.");
+            Assert.AreEqual(1, item.Runner.Calls.Count(c => c.Arguments.Length >= 2 && c.Arguments[0] == "package" && c.Arguments[1] == "update"),
+                item.Name + " update must run at most once.");
+        }
+    }
+
+    [TestMethod]
+    public async Task UpdatePackage_StillListedOrEitherReadbackFailureIsUnverifiedWithEvidence()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+
+        var stillRunner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+            .Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "", "WinGet: winget", "winget", false, false)))
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+        var still = await new UniGetUiService(stillRunner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+        Assert.AreEqual(UniGetUiVerificationStatus.Unverified, still.Verification, "A target still listed as upgradable must not be Verified even if the installed version matches.");
+        Assert.IsNotNull(still.Error);
+        StringAssert.Contains(still.Error, "仍出现在刷新后的可升级列表");
+        StringAssert.Contains(still.Summary, "刷新后的可升级列表仍包含 Obsidian（Obsidian.Obsidian）");
+        StringAssert.Contains(still.Summary, "结果未验证，不自动重试");
+        Assert.AreEqual(2, still.RemainingUpdates.Count);
+        Assert.AreEqual("Obsidian.Obsidian", still.RemainingUpdates[0].Id);
+        Assert.AreEqual("Other.App", still.RemainingUpdates[1].Id);
+        StringAssert.Contains(still.RawOutput, "[回读]");
+        Assert.AreEqual(3, stillRunner.Calls.Count, "Unverified read-back still performs only one update command and no automatic retry.");
+        Assert.AreEqual(1, stillRunner.Calls.Count(c => c.Arguments.Length >= 2 && c.Arguments[0] == "package" && c.Arguments[1] == "update"));
+
+        var installedBrokenRunner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+            .Enqueue(new ProcessOutput(0, "{broken-installed-readback", ""))
+            .Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+        var installedBroken = await new UniGetUiService(installedBrokenRunner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+        Assert.AreEqual(UniGetUiVerificationStatus.Unverified, installedBroken.Verification);
+        Assert.IsNotNull(installedBroken.Error);
+        StringAssert.Contains(installedBroken.Error, "已安装列表");
+        StringAssert.Contains(installedBroken.Error, "无法解析");
+        StringAssert.Contains(installedBroken.Summary, "无法回读已安装列表");
+        StringAssert.Contains(installedBroken.Summary, "不自动重试");
+        Assert.AreEqual(1, installedBroken.RemainingUpdates.Count, "Successful updates read-back should still be exposed as evidence.");
+        Assert.AreEqual("Other.App", installedBroken.RemainingUpdates[0].Id);
+        StringAssert.Contains(installedBroken.RawOutput, "broken-installed-readback");
+        StringAssert.Contains(installedBroken.RawOutput, "[回读]");
+        StringAssert.Contains(installedBroken.RawOutput, "Other.App");
+        Assert.AreEqual(3, installedBrokenRunner.Calls.Count);
+
+        var updatesBrokenRunner = new UniGetUiTestRunner()
+            .Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "1.17.0"))
+            .Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "", "WinGet: winget", "winget", false, false)))
+            .Enqueue(new ProcessOutput(0, "{broken-updates-readback", ""));
+        var updatesBroken = await new UniGetUiService(updatesBrokenRunner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+        Assert.AreEqual(UniGetUiVerificationStatus.Unverified, updatesBroken.Verification);
+        Assert.IsNotNull(updatesBroken.Error);
+        StringAssert.Contains(updatesBroken.Error, "可升级列表");
+        StringAssert.Contains(updatesBroken.Error, "无法解析");
+        StringAssert.Contains(updatesBroken.Summary, "无法重新查询该管理器的可升级列表");
+        StringAssert.Contains(updatesBroken.Summary, "不自动重试");
+        Assert.AreEqual(0, updatesBroken.RemainingUpdates.Count);
+        StringAssert.Contains(updatesBroken.RawOutput, "broken-updates-readback");
+        StringAssert.Contains(updatesBroken.RawOutput, "[回读]");
+        Assert.AreEqual(3, updatesBrokenRunner.Calls.Count);
+    }
+
+    [TestMethod]
+    public async Task UpdatePackage_ExplicitFailureIsFailed_WhileTimeoutOrTimeoutMessageIsUnverifiedWithoutReadbackOrRetry()
+    {
+        using var temp = new UniGetUiTestTempDirectory();
+        var failures = new (string Name, UniGetUiTestRunner Runner, string ExpectedError)[]
+        {
+            ("non-zero-exit", new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.ErrorOutput(1, "单包升级失败：fixture-denied")), "fixture-denied"),
+            ("error-status", new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.ErrorOutput(0, "update rejected")), "update rejected"),
+            ("malformed-json", new UniGetUiTestRunner().Enqueue(new ProcessOutput(0, "{broken", "")), "无法解析的 JSON")
+        };
+        foreach (var item in failures)
+        {
+            var result = await new UniGetUiService(item.Runner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+            Assert.AreEqual(UniGetUiVerificationStatus.Failed, result.Verification, item.Name);
+            Assert.IsNotNull(result.Error);
+            StringAssert.Contains(result.Error, item.ExpectedError, item.Name);
+            Assert.AreEqual(0, result.RemainingUpdates.Count, item.Name);
+            Assert.AreEqual(1, item.Runner.Calls.Count, item.Name + " must not read back or retry after explicit failure.");
+            CollectionAssert.AreEqual(
+                new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
+                item.Runner.Calls[0].Arguments);
+        }
+
+        var timeouts = new (string Name, UniGetUiTestRunner Runner, string ExpectedError)[]
+        {
+            ("process-timeout", new UniGetUiTestRunner().EnqueueThrow(new AgentException("PROCESS_TIMEOUT", "simulated timeout")), "超时"),
+            ("status-timeout-message", new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.ErrorOutput(0, "The operation timed out after 300 seconds")), "timed out"),
+            ("stderr-timeout-exit", new UniGetUiTestRunner().Enqueue(UniGetUiFixtures.ErrorOutput(1, "", stderr: "request timeout")), "timeout")
+        };
+        foreach (var item in timeouts)
+        {
+            var result = await new UniGetUiService(item.Runner, temp.Path).UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0");
+            Assert.AreEqual(UniGetUiVerificationStatus.Unverified, result.Verification, item.Name + " timeout must be Unverified, never Failed as a definite outcome.");
+            Assert.IsNotNull(result.Error);
+            StringAssert.Contains(result.Error, item.ExpectedError, item.Name);
+            StringAssert.Contains(result.Summary, "可能仍在后台运行", item.Name);
+            StringAssert.Contains(result.Summary, "结果未验证", item.Name);
+            StringAssert.Contains(result.Summary, "不会自动重试", item.Name);
+            Assert.AreEqual(0, result.RemainingUpdates.Count, item.Name);
+            Assert.AreEqual(1, item.Runner.Calls.Count, item.Name + " must not read back or retry after timeout.");
+            Assert.AreEqual(1, item.Runner.Calls.Count(c => c.Arguments.Length >= 2 && c.Arguments[0] == "package" && c.Arguments[1] == "update"),
+                item.Name + " must submit the update at most once.");
+        }
     }
 
     [TestMethod]
@@ -620,6 +872,7 @@ public sealed class UniGetUiServiceTests
         cts.Cancel();
 
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.GetStatusAsync(cts.Token));
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.UpdatePackageAsync("winget", "Obsidian.Obsidian", "1.17.0", cts.Token));
         Assert.AreEqual(0, runner.Calls.Count, "A canceled request must not invoke uniget.exe.");
     }
 }
@@ -1027,11 +1280,13 @@ public sealed class OriginalUniGetUiDialogTests
             Assert.IsFalse(Field<Button>(form, "_unigetSearch").Enabled);
             Assert.IsFalse(Field<Button>(form, "_unigetCheckUpdates").Enabled);
             Assert.IsFalse(Field<Button>(form, "_unigetInstall").Enabled);
-            Assert.IsFalse(Field<Button>(form, "_unigetUpdateAll").Enabled);
+            Assert.IsFalse(Field<Button>(form, "_unigetUpdateSelected").Enabled);
             Assert.IsFalse(Field<ComboBox>(form, "_unigetManager").Enabled);
             Assert.IsFalse(Field<ComboBox>(form, "_unigetPackage").Enabled);
+            Assert.IsFalse(Field<ComboBox>(form, "_unigetUpdateTarget").Enabled);
             Assert.AreEqual(0, Field<ComboBox>(form, "_unigetManager").Items.Count);
             Assert.AreEqual(0, Field<ComboBox>(form, "_unigetPackage").Items.Count);
+            Assert.AreEqual(0, Field<ComboBox>(form, "_unigetUpdateTarget").Items.Count);
 
             WaitForTask(InvokeTask(form, "EnsureUniGetuiBackendAsync"));
 
@@ -1110,7 +1365,9 @@ public sealed class OriginalUniGetUiDialogTests
             Assert.IsTrue(Field<TextBox>(form, "_unigetQuery").Enabled);
             Assert.IsFalse(Field<ComboBox>(form, "_unigetPackage").Enabled, "No search results yet.");
             Assert.IsFalse(Field<Button>(form, "_unigetInstall").Enabled, "No selected package yet.");
-            Assert.IsFalse(Field<Button>(form, "_unigetUpdateAll").Enabled, "Updates have not been checked yet.");
+            Assert.IsFalse(Field<ComboBox>(form, "_unigetUpdateTarget").Enabled, "Updates have not been checked yet.");
+            Assert.AreEqual(0, Field<ComboBox>(form, "_unigetUpdateTarget").Items.Count);
+            Assert.IsFalse(Field<Button>(form, "_unigetUpdateSelected").Enabled, "No selected single-package upgrade target yet.");
             Assert.AreEqual(2, runner.Calls.Count);
             CollectionAssert.AreEqual(new[] { "status" }, runner.Calls[0].Arguments);
             CollectionAssert.AreEqual(new[] { "manager", "list" }, runner.Calls[1].Arguments);
@@ -1209,10 +1466,10 @@ public sealed class OriginalUniGetUiDialogTests
                 Assert.AreEqual(service.BundleDirectory, call.WorkingDirectory);
             }
 
-            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiManagerAsync"));
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
             StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "尚未检查出可升级项");
             StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "未执行升级");
-            Assert.AreEqual(6, runner.Calls.Count, "Update-all must require a prior updates check instead of silently querying or upgrading.");
+            Assert.AreEqual(6, runner.Calls.Count, "Single-package update must require a prior updates check instead of silently querying or upgrading.");
 
             runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
                 UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
@@ -1223,60 +1480,114 @@ public sealed class OriginalUniGetUiDialogTests
                 new[] { "package", "updates", "--manager", "winget", "--refresh" },
                 runner.Calls[6].Arguments);
             Assert.AreEqual(2, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count);
-            Assert.IsTrue(Field<Button>(form, "_unigetUpdateAll").Enabled);
+            var updateTarget = Field<ComboBox>(form, "_unigetUpdateTarget");
+            var updateSelected = Field<Button>(form, "_unigetUpdateSelected");
+            Assert.AreEqual(2, updateTarget.Items.Count, "Only validated single-package upgrade targets may be listed.");
+            Assert.IsTrue(updateTarget.Enabled);
+            Assert.AreEqual("UniGetUI 可升级包", updateTarget.AccessibleName);
+            Assert.AreEqual(-1, updateTarget.SelectedIndex, "A read-only updates check must not preselect or upgrade anything.");
+            Assert.IsFalse(updateSelected.Enabled, "Selecting one explicit upgrade target must be required.");
+            Assert.AreEqual("升级所选更新（单包）…", updateSelected.Text);
+            StringAssert.Contains(updateTarget.Items[0]!.ToString(), "Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            StringAssert.Contains(updateTarget.Items[1]!.ToString(), "Contoso Editor（Contoso.Editor）：1.0.0 → 1.1.0");
             var checkOutput = Field<RichTextBox>(form, "_unigetOutput").Text;
             StringAssert.Contains(checkOutput, "只读更新检查");
             StringAssert.Contains(checkOutput, "可升级项 2 个");
+            StringAssert.Contains(checkOutput, "可选择单包升级项 2 个");
             StringAssert.Contains(checkOutput, "1.17.0 → 2.0.0");
             StringAssert.Contains(checkOutput, "1.0.0 → 1.1.0");
             StringAssert.Contains(checkOutput, "需要重启");
             StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "有 2 个可升级项；尚未执行升级");
 
+            updateTarget.SelectedIndex = 0;
+            Application.DoEvents();
+            Assert.IsTrue(updateSelected.Enabled, "A selected valid upgradable package from the current manager must enable single-package upgrade.");
+            StringAssert.Contains(Field<Label>(form, "_unigetHint").Text, "将仅通过 UniGetUI 升级单包：winget → Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            StringAssert.Contains(Field<Label>(form, "_unigetHint").Text, "不会升级其他项");
+
             allowAction = false;
-            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiManagerAsync"));
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
             Assert.AreEqual(3, confirmCalls);
-            Assert.AreEqual("确认通过 UniGetUI 升级全部更新", confirmTitles[2]);
+            Assert.AreEqual("确认通过 UniGetUI 升级所选单包", confirmTitles[2]);
             var updateConfirm = confirmMessages[2];
-            StringAssert.Contains(updateConfirm, "管理器 “winget”");
-            StringAssert.Contains(updateConfirm, "只升级这一个管理器");
-            StringAssert.Contains(updateConfirm, "Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
-            StringAssert.Contains(updateConfirm, "Contoso Editor（Contoso.Editor）：1.0.0 → 1.1.0");
+            StringAssert.Contains(updateConfirm, "管理器：winget");
+            StringAssert.Contains(updateConfirm, "包名：Obsidian");
+            StringAssert.Contains(updateConfirm, "包 ID：Obsidian.Obsidian");
+            StringAssert.Contains(updateConfirm, "当前版本：1.17.0");
+            StringAssert.Contains(updateConfirm, "目标新版本：2.0.0");
+            StringAssert.Contains(updateConfirm, "来源证据：WinGet: winget");
+            Assert.IsFalse(updateConfirm.Contains("Contoso Editor", StringComparison.Ordinal), "Confirmation must mention only the selected package, never the other available updates.");
             StringAssert.Contains(updateConfirm, "不经过 BCU 受保护宿主");
-            StringAssert.Contains(updateConfirm, "不会自动重启、不会自动清理、不会自动重试，也不会升级其他管理器");
-            StringAssert.Contains(updateConfirm, "是否确认继续升级这 2 项");
-            Assert.AreEqual(7, runner.Calls.Count, "Cancelled update confirmation must not call update-manager.");
-            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update-manager")));
-            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "已取消通过 UniGetUI 升级");
+            StringAssert.Contains(updateConfirm, "UAC");
+            StringAssert.Contains(updateConfirm, "只升级所选这一项");
+            StringAssert.Contains(updateConfirm, "不会升级该管理器的其他可升级项");
+            StringAssert.Contains(updateConfirm, "不会自动重试、自动重启或自动清理");
+            StringAssert.Contains(updateConfirm, "安装版本必须等于目标新版本");
+            StringAssert.Contains(updateConfirm, "不再出现在可升级列表中");
+            StringAssert.Contains(updateConfirm, "是否确认仅升级这一项？");
+            Assert.AreEqual(7, runner.Calls.Count, "Cancelled single-package update confirmation must not call the backend.");
+            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update") || IsWriteCommand(c, "update-manager")));
+            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "已取消通过 UniGetUI 升级所选单包");
             StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "未调用升级命令");
             Assert.AreEqual(2, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count);
-            Assert.IsTrue(Field<Button>(form, "_unigetUpdateAll").Enabled);
+            Assert.AreEqual(2, updateTarget.Items.Count);
+            Assert.AreEqual(0, updateTarget.SelectedIndex);
+            Assert.IsTrue(updateSelected.Enabled);
 
             allowAction = true;
-            runner.Enqueue(UniGetUiFixtures.UpdateManagerOutput(queued: 2, succeeded: 2));
+            runner.Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "2.0.0"));
+            runner.Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "2.0.0", "", "WinGet: winget", "winget", false, false),
+                UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "1.0.0", "", "WinGet: contoso", "winget", false, true)));
             runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
-                UniGetUiFixtures.Package("Other App", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
-            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiManagerAsync"));
+                UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "1.0.0", "1.1.0", "WinGet: contoso", "winget", true, true)));
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
             Assert.AreEqual(4, confirmCalls);
-            Assert.AreEqual(9, runner.Calls.Count, "Update must perform one update-manager, then exactly one refreshed updates read-back.");
+            Assert.AreEqual("确认通过 UniGetUI 升级所选单包", confirmTitles[3]);
+            Assert.AreEqual(10, runner.Calls.Count, "Confirmed upgrade must perform one single-package update command then exactly two read-backs (installed + refreshed updates).");
             CollectionAssert.AreEqual(
-                new[] { "package", "update-manager", "--manager", "winget", "--wait", "true", "--timeout", "3600" },
+                new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
                 runner.Calls[7].Arguments);
+            Assert.AreEqual(TimeSpan.FromMinutes(6), runner.Calls[7].Timeout);
+            CollectionAssert.AreEqual(
+                new[] { "package", "installed", "--manager", "winget" },
+                runner.Calls[8].Arguments);
             CollectionAssert.AreEqual(
                 new[] { "package", "updates", "--manager", "winget", "--refresh" },
-                runner.Calls[8].Arguments);
-            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "UniGetUI 升级结果：已验证（Verified）");
-            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "仍有 1 个其他可升级项");
+                runner.Calls[9].Arguments);
+            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "UniGetUI 单包升级结果：已验证（Verified）");
+            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "其他 1 个可升级项未动");
             var updateOutput = Field<RichTextBox>(form, "_unigetOutput").Text;
             StringAssert.Contains(updateOutput, "UniGetUI 升级结果 — 已验证（Verified）");
-            StringAssert.Contains(updateOutput, "先前列出的目标已不再可升级；另有 1 个其他可升级项");
-            StringAssert.Contains(updateOutput, "Other.App");
+            StringAssert.Contains(updateOutput, "本次仅升级所选单包：Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            StringAssert.Contains(updateOutput, "单包升级并已回读核验");
+            StringAssert.Contains(updateOutput, "Obsidian（Obsidian.Obsidian）已升级至 2.0.0（目标新版本 2.0.0）");
+            StringAssert.Contains(updateOutput, "其他剩余 1 项未动");
+            StringAssert.Contains(updateOutput, "Contoso.Editor");
             StringAssert.Contains(updateOutput, "官方后端原始摘要");
+            StringAssert.Contains(updateOutput, "op-fixture-update-1");
             Assert.AreEqual(1, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count);
-            Assert.AreEqual("Other.App", Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates")[0].Id);
-            Assert.IsTrue(Field<Button>(form, "_unigetUpdateAll").Enabled);
-            Assert.AreEqual(1, runner.Calls.Count(c => IsWriteCommand(c, "update-manager")), "Update-manager must be submitted at most once, without retry.");
+            Assert.AreEqual("Contoso.Editor", Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates")[0].Id);
+            Assert.AreEqual(1, updateTarget.Items.Count, "The remaining updates combo must be rebuilt from the verified refresh read-back.");
+            StringAssert.Contains(updateTarget.Items[0]!.ToString(), "Contoso Editor（Contoso.Editor）：1.0.0 → 1.1.0");
+            Assert.AreEqual(-1, updateTarget.SelectedIndex, "The upgraded package is gone, so its old selection must not persist.");
+            Assert.IsFalse(updateSelected.Enabled);
+            Assert.AreEqual(1, runner.Calls.Count(c => IsWriteCommand(c, "update")), "Single-package update must be submitted at most once, without retry.");
+            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update-manager") || IsWriteCommand(c, "update-all")), "No manager-wide or update-all command may ever be issued.");
             Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "uninstall")));
-            foreach (var call in runner.Calls.Where(c => c.Arguments.Contains("update-manager") || c.Arguments.Contains("updates")))
+            foreach (var call in runner.Calls)
+            {
+                CollectionAssert.DoesNotContain(call.Arguments, "update-manager");
+                CollectionAssert.DoesNotContain(call.Arguments, "update-all");
+                CollectionAssert.DoesNotContain(call.Arguments, "--skip-hash");
+                CollectionAssert.DoesNotContain(call.Arguments, "--force");
+                CollectionAssert.DoesNotContain(call.Arguments, "--interactive");
+                CollectionAssert.DoesNotContain(call.Arguments, "--elevated");
+                CollectionAssert.DoesNotContain(call.Arguments, "uninstall");
+            }
+            foreach (var forbiddenUpdateOption in new[] { "--version", "--source", "--scope" })
+                CollectionAssert.DoesNotContain(runner.Calls[7].Arguments, forbiddenUpdateOption, "Single-package update must send only the fixed manager/id/wait vector.");
+            foreach (var call in runner.Calls.Where(c => c.Arguments.Contains("update") || c.Arguments.Contains("updates") || c.Arguments.Contains("installed")))
                 CollectionAssert.Contains(call.Arguments.ToList(), "winget", "Only the selected manager may be updated/read back.");
             Assert.AreEqual(0, runner.Calls.Count(c => c.Arguments.Contains("scoop") || c.Arguments.Contains("dotnet-tool")), "No other manager may be upgraded implicitly.");
             Assert.AreEqual(0, runner.Calls.Count(c => c.Arguments.Contains("app") && c.Arguments.Contains("quit")));
@@ -1348,6 +1659,301 @@ public sealed class OriginalUniGetUiDialogTests
                 form.Dispose();
             }
         });
+    }
+
+    [TestMethod]
+    public void Dialog_SinglePackageUpdate_FiltersUnverifiableTargetsAndUnverifiedRefreshPreservesRemainingSelection()
+    {
+        RunOnSta(() =>
+        {
+            using var temp = new UniGetUiTestTempDirectory();
+            temp.WriteBundle();
+            var runner = new UniGetUiTestRunner();
+            var service = new UniGetUiService(runner, temp.Path);
+            var runtime = Runtime(temp.Path, runner);
+            using var session = new UniGetUiSessionManager(service, _ => throw new AssertFailedException("External session must be reused."), pollDelay: TimeSpan.Zero);
+            var confirmCalls = 0;
+            var confirmTitles = new List<string>();
+            var confirmMessages = new List<string>();
+            Func<string, string, bool> confirm = (message, title) =>
+            {
+                confirmCalls++;
+                confirmTitles.Add(title);
+                confirmMessages.Add(message);
+                return true;
+            };
+            using var form = CreateDialog(runtime, service, session, confirm);
+            form.CreateControl();
+            LayoutEverything(form);
+            runner.Enqueue(UniGetUiFixtures.StatusOutput(true, "2027.1.0"));
+            runner.Enqueue(UniGetUiFixtures.UiManagersOutput());
+            WaitForTask(InvokeTask(form, "EnsureUniGetuiBackendAsync"));
+
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Contoso Editor", "Contoso.Editor", "1.0.0", "", "WinGet: contoso", "winget", true, false),
+                UniGetUiFixtures.Package("Not Upgradable", "Not.Up", "1.0.0", "9.9.9", "WinGet: winget", "winget", false, false),
+                UniGetUiFixtures.Package("Scoop Item", "Scoop.Item", "1.0.0", "2.0.0", "Scoop: main", "scoop", true, false),
+                UniGetUiFixtures.Package("Bad Target", "Bad.Target", "1.0.0", "2.0 beta", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Other Valid", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+            WaitForTask(InvokeTask(form, "CheckUniGetuiUpdatesAsync"));
+
+            var allUpdates = Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates");
+            var target = Field<ComboBox>(form, "_unigetUpdateTarget");
+            var updateButton = Field<Button>(form, "_unigetUpdateSelected");
+            var output = Field<RichTextBox>(form, "_unigetOutput");
+            var status = Field<Label>(form, "_statusLabel");
+            Assert.AreEqual(6, allUpdates.Count, "The raw read-only update result should remain visible as evidence.");
+            Assert.AreEqual(2, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpgradeCandidates").Count);
+            Assert.AreEqual(2, target.Items.Count, "Only IsUpgradable/current-manager/valid-id/valid-NewVersion entries may be selectable.");
+            Assert.AreEqual(-1, target.SelectedIndex);
+            Assert.IsFalse(updateButton.Enabled);
+            var texts = target.Items.Cast<object>().Select(x => x.ToString()!).ToList();
+            StringAssert.Contains(texts[0], "Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            StringAssert.Contains(texts[1], "Other Valid（Other.App）：1.0.0 → 2.0.0");
+            Assert.IsFalse(texts.Any(t => t.Contains("Contoso.Editor", StringComparison.Ordinal) || t.Contains("Not.Up", StringComparison.Ordinal)
+                || t.Contains("Scoop.Item", StringComparison.Ordinal) || t.Contains("Bad.Target", StringComparison.Ordinal)),
+                "Missing NewVersion, not-upgradable, wrong-manager or invalid-target entries must never be offered for upgrade.");
+            StringAssert.Contains(output.Text, "可选择单包升级项 2 个");
+            StringAssert.Contains(Field<Label>(form, "_unigetHint").Text, "发现 2 个可核对目标版本的可升级项");
+            Assert.AreEqual(3, runner.Calls.Count);
+
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
+            Assert.AreEqual(0, confirmCalls, "No target selected: must not ask to upgrade or call any write command.");
+            StringAssert.Contains(status.Text, "请先在下拉列表中选择一个可升级项");
+            StringAssert.Contains(status.Text, "未执行升级");
+            Assert.AreEqual(3, runner.Calls.Count);
+
+            target.SelectedIndex = 0;
+            Application.DoEvents();
+            Assert.IsTrue(updateButton.Enabled);
+            runner.Enqueue(UniGetUiFixtures.UpdatePackageOutput("Obsidian.Obsidian", "2.0.0"));
+            runner.Enqueue(UniGetUiFixtures.PackagesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "", "WinGet: winget", "winget", false, false)));
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Other Valid", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
+
+            Assert.AreEqual(1, confirmCalls);
+            Assert.AreEqual("确认通过 UniGetUI 升级所选单包", confirmTitles[0]);
+            StringAssert.Contains(confirmMessages[0], "包 ID：Obsidian.Obsidian");
+            StringAssert.Contains(confirmMessages[0], "目标新版本：2.0.0");
+            StringAssert.Contains(confirmMessages[0], "是否确认仅升级这一项？");
+            Assert.AreEqual(6, runner.Calls.Count);
+            CollectionAssert.AreEqual(
+                new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
+                runner.Calls[3].Arguments);
+            CollectionAssert.AreEqual(new[] { "package", "installed", "--manager", "winget" }, runner.Calls[4].Arguments);
+            CollectionAssert.AreEqual(new[] { "package", "updates", "--manager", "winget", "--refresh" }, runner.Calls[5].Arguments);
+            StringAssert.Contains(status.Text, "UniGetUI 单包升级结果：未验证（Unverified）");
+            StringAssert.Contains(status.Text, "不自动重试");
+            StringAssert.Contains(output.Text, "未验证（Unverified）");
+            StringAssert.Contains(output.Text, "本次仅升级所选单包：Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            StringAssert.Contains(output.Text, "回读已安装版本为 1.17.0，与目标新版本 2.0.0 不一致");
+            StringAssert.Contains(output.Text, "结果未验证，不自动重试");
+            StringAssert.Contains(output.Text, "官方后端原始摘要");
+            Assert.AreEqual(2, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count, "Unverified read-back must refresh the remaining list from the backend's real updates response.");
+            Assert.AreEqual(2, target.Items.Count);
+            Assert.AreEqual(0, target.SelectedIndex, "The same still-listed target should preserve its selection after the refresh.");
+            StringAssert.Contains(target.SelectedItem!.ToString(), "Obsidian（Obsidian.Obsidian）：1.17.0 → 2.0.0");
+            Assert.IsTrue(updateButton.Enabled, "A still-valid target may be manually retried by the user, but never automatically.");
+            Assert.AreEqual(1, runner.Calls.Count(c => IsWriteCommand(c, "update")), "Unverified upgrade must be submitted only once; no automatic retry.");
+            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update-manager") || IsWriteCommand(c, "update-all")));
+        });
+    }
+
+    [TestMethod]
+    public void Dialog_SinglePackageUpdate_FailedKeepsPriorUpdateListAndSelectionWithoutReadbackOrRetry()
+    {
+        RunOnSta(() =>
+        {
+            using var temp = new UniGetUiTestTempDirectory();
+            temp.WriteBundle();
+            var runner = new UniGetUiTestRunner();
+            var service = new UniGetUiService(runner, temp.Path);
+            using var session = new UniGetUiSessionManager(service, _ => throw new AssertFailedException("External session must be reused."), pollDelay: TimeSpan.Zero);
+            var confirmCalls = 0;
+            var confirmTitle = string.Empty;
+            using var form = CreateDialog(Runtime(temp.Path, runner), service, session, (_, title) =>
+            {
+                confirmCalls++;
+                confirmTitle = title;
+                return true;
+            });
+            form.CreateControl();
+            LayoutEverything(form);
+            runner.Enqueue(UniGetUiFixtures.StatusOutput(true, "2027.1.0"));
+            runner.Enqueue(UniGetUiFixtures.UiManagersOutput());
+            WaitForTask(InvokeTask(form, "EnsureUniGetuiBackendAsync"));
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Other Valid", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+            WaitForTask(InvokeTask(form, "CheckUniGetuiUpdatesAsync"));
+            var target = Field<ComboBox>(form, "_unigetUpdateTarget");
+            var updateButton = Field<Button>(form, "_unigetUpdateSelected");
+            var updates = Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates");
+            target.SelectedIndex = 0;
+            Application.DoEvents();
+            Assert.AreEqual(3, runner.Calls.Count);
+            Assert.IsTrue(updateButton.Enabled);
+
+            runner.Enqueue(UniGetUiFixtures.ErrorOutput(1, "单包升级失败：fixture-denied", stderr: "updater stderr"));
+            WaitForTask(InvokeTask(form, "UpdateSelectedUniGetuiPackageAsync"));
+
+            Assert.AreEqual(1, confirmCalls);
+            Assert.AreEqual("确认通过 UniGetUI 升级所选单包", confirmTitle);
+            Assert.AreEqual(4, runner.Calls.Count, "Explicit single-package failure must not trigger installed/updates read-backs or any retry.");
+            CollectionAssert.AreEqual(
+                new[] { "package", "update", "--manager", "winget", "--id", "Obsidian.Obsidian", "--wait", "true" },
+                runner.Calls[3].Arguments);
+            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "UniGetUI 单包升级结果：失败（Failed）");
+            StringAssert.Contains(Field<Label>(form, "_statusLabel").Text, "不自动重试");
+            var output = Field<RichTextBox>(form, "_unigetOutput").Text;
+            StringAssert.Contains(output, "失败（Failed）");
+            StringAssert.Contains(output, "单包升级失败：fixture-denied");
+            StringAssert.Contains(output, "官方后端原始摘要");
+            Assert.AreEqual(2, updates.Count, "Failed command must preserve the prior checked update list.");
+            Assert.AreEqual("Obsidian.Obsidian", updates[0].Id);
+            Assert.AreEqual(2, target.Items.Count);
+            Assert.AreEqual(0, target.SelectedIndex, "Failed command must preserve the user's selection for an explicit retry.");
+            Assert.IsTrue(updateButton.Enabled);
+            Assert.AreEqual(1, runner.Calls.Count(c => IsWriteCommand(c, "update")), "Failed upgrade must not auto-retry.");
+            Assert.AreEqual(0, runner.Calls.Count(c => c.Arguments.Length >= 3 && c.Arguments[0] == "package" && c.Arguments[1] == "installed"));
+            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update-manager") || IsWriteCommand(c, "update-all")));
+        });
+    }
+
+    [TestMethod]
+    public void Dialog_ChangingManagerQueryOrRecheckingClearsOrRebuildsSinglePackageChoicesWithoutWrites()
+    {
+        RunOnSta(() =>
+        {
+            using var temp = new UniGetUiTestTempDirectory();
+            temp.WriteBundle();
+            var runner = new UniGetUiTestRunner();
+            var service = new UniGetUiService(runner, temp.Path);
+            using var session = new UniGetUiSessionManager(service, _ => throw new AssertFailedException("External session must be reused."), pollDelay: TimeSpan.Zero);
+            var confirmCalls = 0;
+            using var form = CreateDialog(Runtime(temp.Path, runner), service, session, (_, _) => { confirmCalls++; return true; });
+            form.CreateControl();
+            LayoutEverything(form);
+            runner.Enqueue(UniGetUiFixtures.StatusOutput(true, "2027.1.0"));
+            runner.Enqueue(UniGetUiFixtures.UiManagersOutput());
+            WaitForTask(InvokeTask(form, "EnsureUniGetuiBackendAsync"));
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Other Valid", "Other.App", "1.0.0", "2.0.0", "WinGet: winget", "winget", true, false)));
+            WaitForTask(InvokeTask(form, "CheckUniGetuiUpdatesAsync"));
+            var query = Field<TextBox>(form, "_unigetQuery");
+            var manager = Field<ComboBox>(form, "_unigetManager");
+            var target = Field<ComboBox>(form, "_unigetUpdateTarget");
+            var updateButton = Field<Button>(form, "_unigetUpdateSelected");
+            Assert.AreEqual(2, target.Items.Count);
+            target.SelectedIndex = 0;
+            Application.DoEvents();
+            Assert.IsTrue(updateButton.Enabled);
+
+            query.Text = "changed";
+            Assert.AreEqual(0, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count, "Editing the search keyword must clear stale update targets.");
+            Assert.AreEqual(0, target.Items.Count);
+            Assert.AreEqual(-1, target.SelectedIndex);
+            Assert.IsFalse(updateButton.Enabled);
+            Assert.AreEqual(3, runner.Calls.Count, "Keyword edits must stay local and issue no backend command.");
+
+            query.Text = "Obsidian";
+            runner.Enqueue(UniGetUiFixtures.UpdatesOutput(
+                UniGetUiFixtures.Package("Obsidian", "Obsidian.Obsidian", "1.17.0", "2.0.0", "WinGet: winget", "winget", true, false),
+                UniGetUiFixtures.Package("Bad Target", "Bad.Target", "1.0.0", "", "WinGet: winget", "winget", true, false)));
+            WaitForTask(InvokeTask(form, "CheckUniGetuiUpdatesAsync"));
+            Assert.AreEqual(4, runner.Calls.Count);
+            Assert.AreEqual(2, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count);
+            Assert.AreEqual(1, target.Items.Count, "Rechecking must rebuild only selectable validated targets.");
+            Assert.AreEqual(-1, target.SelectedIndex, "A fresh update check must not auto-select or auto-upgrade a target.");
+            Assert.IsFalse(updateButton.Enabled);
+            target.SelectedIndex = 0;
+            Application.DoEvents();
+            Assert.IsTrue(updateButton.Enabled);
+
+            manager.SelectedItem = "dotnet-tool";
+            Application.DoEvents();
+            Assert.AreEqual("dotnet-tool", manager.SelectedItem);
+            Assert.AreEqual(0, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count, "Switching manager must clear update targets from the previous manager.");
+            Assert.AreEqual(0, target.Items.Count);
+            Assert.AreEqual(-1, target.SelectedIndex);
+            Assert.IsFalse(updateButton.Enabled);
+            Assert.AreEqual(4, runner.Calls.Count, "Switching manager must not issue any write or implicit backend query.");
+            Assert.AreEqual(0, confirmCalls);
+            Assert.AreEqual(0, runner.Calls.Count(c => IsWriteCommand(c, "update") || IsWriteCommand(c, "update-manager") || IsWriteCommand(c, "update-all")));
+            form.Dispose();
+            Assert.AreEqual(0, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpdates").Count, "Closing/disposing must clear update target state.");
+            Assert.AreEqual(0, Field<List<UniGetUiPackageInfo>>(form, "_unigetUpgradeCandidates").Count);
+        });
+    }
+
+    [TestMethod]
+    public void Dialog_SourceAndControls_ExposeOnlySinglePackageUpgradeWithoutBulkEntryPoint()
+    {
+        var root = FindRepoRoot();
+        var source = File.ReadAllText(Path.Combine(root, "source", "BulkCrapUninstaller", "SafeOperations", "InstallUpgradeDialog.cs"));
+        foreach (var forbidden in new[]
+        {
+            "_unigetUpdateAll", "UpdateSelectedUniGetuiManagerAsync", ".UpdateManagerAsync(", "update-manager", "update-all",
+            "升级该管理器的全部更新", "全部更新", "批量升级", "一键批量升级", "确认通过 UniGetUI 升级全部更新", "是否确认继续升级这"
+        })
+            Assert.IsFalse(source.Contains(forbidden, StringComparison.Ordinal), "Bulk upgrade entrypoint/text must be removed from the original dialog: " + forbidden);
+        foreach (var required in new[]
+        {
+            "_unigetUpdateTarget", "UniGetUI 可升级包", "_unigetUpdateSelected", "升级所选更新（单包）…",
+            "UpdateSelectedUniGetuiPackageAsync", "_unigetUi.UpdatePackageAsync(manager, package.Id, package.NewVersion, _lifetimeCts.Token)",
+            "不会升级该管理器的其他可升级项", "是否确认仅升级这一项？", "不会自动重试、自动重启或自动清理"
+        })
+            Assert.IsTrue(source.Contains(required, StringComparison.Ordinal), "Single-package upgrade safety text/wiring missing: " + required);
+
+        RunOnSta(() =>
+        {
+            using var temp = new UniGetUiTestTempDirectory();
+            var runner = new UniGetUiTestRunner();
+            var service = new UniGetUiService(runner, Path.Combine(temp.Path, "missing-bundle"));
+            using var session = new UniGetUiSessionManager(service, _ => throw new AssertFailedException("Missing bundle must not start."), pollDelay: TimeSpan.Zero);
+            using var form = CreateDialog(Runtime(temp.Path, runner), service, session, (_, _) => false);
+            form.CreateControl();
+            LayoutEverything(form);
+            Assert.IsNull(form.GetType().GetField("_unigetUpdateAll", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public),
+                "The old manager-wide upgrade button field must not exist.");
+            Assert.IsNull(form.GetType().GetMethod("UpdateSelectedUniGetuiManagerAsync", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public),
+                "The old manager-wide upgrade handler must not exist.");
+            var target = Field<ComboBox>(form, "_unigetUpdateTarget");
+            var button = Field<Button>(form, "_unigetUpdateSelected");
+            Assert.AreEqual("UniGetUI 可升级包", target.AccessibleName);
+            StringAssert.Contains(button.Text, "单包");
+            StringAssert.Contains(button.Text, "升级所选");
+            foreach (var control in AllControls(form))
+            {
+                if (control is Button visibleButton && !string.IsNullOrWhiteSpace(visibleButton.Text))
+                {
+                    Assert.IsFalse(visibleButton.Text.Contains("全部更新", StringComparison.Ordinal)
+                        || visibleButton.Text.Contains("批量升级", StringComparison.Ordinal)
+                        || visibleButton.Text.Contains("升级该管理器的全部", StringComparison.Ordinal),
+                        "Visible bulk-upgrade button text must not exist: " + visibleButton.Text);
+                }
+                if (control is Label label && !string.IsNullOrWhiteSpace(label.Text))
+                    Assert.IsFalse(label.Text.Contains("全部更新", StringComparison.Ordinal) || label.Text.Contains("批量升级", StringComparison.Ordinal),
+                        "Visible bulk-upgrade text must not exist: " + label.Text);
+            }
+        });
+    }
+
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "source", "BulkCrapUninstaller", "SafeOperations", "InstallUpgradeDialog.cs")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not locate repository root from " + AppContext.BaseDirectory);
     }
 
     private static AgentRuntime Runtime(string dir, IProcessRunner runner) =>
@@ -1424,8 +2030,8 @@ public sealed class OriginalUniGetUiDialogTests
             new Size((int)Math.Round(980 * scale), (int)Math.Round(720 * scale)),
             new Size((int)Math.Round(900 * scale), (int)Math.Round(650 * scale))
         };
-        var buttons = new[] { "_unigetConnect", "_unigetSearch", "_unigetCheckUpdates", "_unigetInstall", "_unigetUpdateAll" };
-        var combos = new[] { "_unigetManager", "_unigetPackage" };
+        var buttons = new[] { "_unigetConnect", "_unigetSearch", "_unigetCheckUpdates", "_unigetInstall", "_unigetUpdateSelected" };
+        var combos = new[] { "_unigetManager", "_unigetPackage", "_unigetUpdateTarget" };
         try
         {
             foreach (var size in sizes)
@@ -1453,6 +2059,13 @@ public sealed class OriginalUniGetUiDialogTests
                     var combo = Field<ComboBox>(form, name);
                     Assert.IsTrue(combo.Height >= (int)Math.Round(18 * scale), name + " height collapsed at " + size + ": " + combo.Bounds);
                 }
+                var updateTarget = Field<ComboBox>(form, "_unigetUpdateTarget");
+                var updateSelected = Field<Button>(form, "_unigetUpdateSelected");
+                Assert.IsTrue(updateTarget.Width >= (int)Math.Round(300 * scale), "UniGetUI upgrade-target combo collapsed at " + size + ": " + updateTarget.Bounds);
+                Assert.AreSame(updateTarget.Parent, updateSelected.Parent, "Upgrade target combo and single-package action must share a layout row.");
+                Assert.IsTrue(updateSelected.Left >= updateTarget.Right, "Single-package upgrade button overlaps the upgrade-target combo at " + size + ".");
+                Assert.IsTrue(updateSelected.Width > 0 && updateTarget.Width > 0 && updateSelected.Height > 0 && updateTarget.Height > 0,
+                    "Single-package upgrade controls must not collapse.");
                 var statusLabel = Field<Label>(form, "_unigetStatusLabel");
                 Assert.IsTrue(statusLabel.Width >= (int)Math.Round(280 * scale), "UniGetUI status label collapsed at " + size + ": " + statusLabel.Bounds);
                 Assert.IsTrue(statusLabel.Height >= (int)Math.Round(16 * scale), "UniGetUI status label height collapsed at " + size + ": " + statusLabel.Bounds);
@@ -1687,6 +2300,23 @@ internal static class UniGetUiFixtures
             ["message"] = null,
             ["package"] = package,
             ["output"] = new[] { "fixture installer output" }
+        }), string.Empty);
+    }
+
+    public static ProcessOutput UpdatePackageOutput(string id, string? version, string manager = "winget")
+    {
+        var package = new Dictionary<string, object?> { ["name"] = "Obsidian", ["id"] = id, ["manager"] = manager };
+        if (!string.IsNullOrEmpty(version)) package["version"] = version;
+        return new ProcessOutput(0, Json(new Dictionary<string, object?>
+        {
+            ["status"] = "success",
+            ["command"] = "update-package",
+            ["operationId"] = "op-fixture-update-1",
+            ["operationStatus"] = "Completed",
+            ["completed"] = true,
+            ["message"] = null,
+            ["package"] = package,
+            ["output"] = new[] { "fixture updater output" }
         }), string.Empty);
     }
 

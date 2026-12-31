@@ -95,6 +95,7 @@ public sealed class UniGetUiService
     private static readonly TimeSpan InstalledTimeout = TimeSpan.FromSeconds(180);
     private static readonly TimeSpan UpdatesTimeout = TimeSpan.FromSeconds(360);
     private static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan SinglePackageUpdateTimeout = TimeSpan.FromMinutes(6);
 
     private readonly IProcessRunner _runner;
 
@@ -329,8 +330,113 @@ public sealed class UniGetUiService
     }
 
     /// <summary>
-    /// Upgrades all updates of exactly one manager via official UniGetUI, then refreshes that
-    /// manager's update list. Verified only when all previously listed upgrade targets disappear.
+    /// Upgrades exactly one listed package via official UniGetUI's single-package command. No
+    /// version/source/scope/force/interactive/elevated options are supplied. Verified only when both
+    /// refreshed read-backs succeed and show: the installed manager+id at the expected new version,
+    /// and the target no longer present in the refreshed updates list. Timeouts and unclear outcomes
+    /// are Unverified (the backend may still be working in the background) and are never retried.
+    /// </summary>
+    public async Task<UniGetUiWriteResult> UpdatePackageAsync(
+        string managerId,
+        string packageId,
+        string expectedNewVersion,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsSupportedManagerId(managerId))
+            return WriteFailed("不支持的 UniGetUI 管理器 ID。", string.Empty);
+        if (!TryValidatePackageId(packageId, out var idReason))
+            return WriteFailed(idReason, string.Empty);
+        var expectedVersion = (expectedNewVersion ?? string.Empty).Trim();
+        if (expectedVersion.Length == 0)
+            return WriteFailed("单包升级必须提供可核对的目标新版本。", string.Empty);
+        if (!TryValidateVersion(expectedVersion, out var versionReason))
+            return WriteFailed(versionReason, string.Empty);
+
+        var args = new[] { "package", "update", "--manager", managerId, "--id", packageId, "--wait", "true" };
+        string commandRaw;
+        using (var run = await RunJsonAsync(args, SinglePackageUpdateTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            if (!run.Success)
+            {
+                if (IsTimeoutLikeError(run.Error))
+                {
+                    return new UniGetUiWriteResult(
+                        UniGetUiVerificationStatus.Unverified,
+                        "UniGetUI 单包升级命令超时或官方等待超时：升级可能仍在后台运行，结果未验证；不会自动重试、重启或清理。",
+                        run.RawOutput, run.Error ?? "UniGetUI 命令超时。", Array.Empty<UniGetUiPackageInfo>());
+                }
+                return new UniGetUiWriteResult(
+                    UniGetUiVerificationStatus.Failed,
+                    "UniGetUI 单包升级命令未成功完成：" + (run.Error ?? "未知错误"),
+                    run.RawOutput, run.Error, Array.Empty<UniGetUiPackageInfo>());
+            }
+            commandRaw = run.RawOutput;
+        }
+
+        var installedRead = await GetInstalledAsync(managerId, cancellationToken).ConfigureAwait(false);
+        var updatesRead = await GetUpdatesAsync(managerId, refresh: true, cancellationToken).ConfigureAwait(false);
+        var raw = CombineRaw(commandRaw, CombineRaw(installedRead.RawOutput, updatesRead.RawOutput));
+        var installedOk = installedRead.Success && installedRead.Data != null;
+        var updatesOk = updatesRead.Success && updatesRead.Data != null;
+        IReadOnlyList<UniGetUiPackageInfo> remaining = updatesOk
+            ? updatesRead.Data!
+            : Array.Empty<UniGetUiPackageInfo>();
+        if (!installedOk || !updatesOk)
+        {
+            var failures = new List<string>();
+            if (!installedOk) failures.Add("已安装列表：" + (installedRead.Error ?? "回读失败"));
+            if (!updatesOk) failures.Add("可升级列表：" + (updatesRead.Error ?? "回读失败"));
+            var summary = installedOk
+                ? "UniGetUI 单包升级命令返回成功，但无法重新查询该管理器的可升级列表；结果未验证，不自动重试。"
+                : updatesOk
+                    ? "UniGetUI 单包升级命令返回成功，但无法回读已安装列表；结果未验证，不自动重试。"
+                    : "UniGetUI 单包升级命令返回成功，但无法回读已安装列表与可升级列表；结果未验证，不自动重试。";
+            return new UniGetUiWriteResult(
+                UniGetUiVerificationStatus.Unverified, summary, raw,
+                string.Join("；", failures), remaining);
+        }
+
+        var installed = installedRead.Data!;
+        var updates = updatesRead.Data!;
+        var match = installed.FirstOrDefault(p => MatchesPackage(p, managerId, packageId));
+        if (match == null)
+        {
+            return new UniGetUiWriteResult(
+                UniGetUiVerificationStatus.Unverified,
+                $"UniGetUI 单包升级命令返回成功，但回读已安装列表未找到 {packageId}（管理器 {managerId}）；结果未验证，不自动重试。",
+                raw, "回读未找到已安装包。", remaining);
+        }
+        var displayName = string.IsNullOrWhiteSpace(match.Name) ? packageId : match.Name.Trim();
+        var installedVersion = (match.Version ?? string.Empty).Trim();
+        if (!string.Equals(installedVersion, expectedVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            var actual = installedVersion.Length == 0 ? "（空）" : installedVersion;
+            return new UniGetUiWriteResult(
+                UniGetUiVerificationStatus.Unverified,
+                $"UniGetUI 单包升级命令返回成功，但回读已安装版本为 {actual}，与目标新版本 {expectedVersion} 不一致（{displayName} / {match.Id}）；结果未验证，不自动重试。",
+                raw, "回读版本与目标新版本不一致。", remaining);
+        }
+        var stillListed = updates.FirstOrDefault(p => MatchesPackage(p, managerId, packageId));
+        if (stillListed != null)
+        {
+            var targetNote = string.IsNullOrWhiteSpace(stillListed.NewVersion)
+                ? "（目标新版本为空）"
+                : " → " + stillListed.NewVersion.Trim();
+            return new UniGetUiWriteResult(
+                UniGetUiVerificationStatus.Unverified,
+                $"UniGetUI 单包升级命令返回成功且回读版本为 {installedVersion}，但刷新后的可升级列表仍包含 {displayName}（{match.Id}）{targetNote}；结果未验证，不自动重试。",
+                raw, "目标包仍出现在刷新后的可升级列表中。", remaining);
+        }
+        return new UniGetUiWriteResult(
+            UniGetUiVerificationStatus.Verified,
+            $"单包升级并已回读核验：{displayName}（{match.Id}）已升级至 {installedVersion}（目标新版本 {expectedVersion}）；其他剩余 {remaining.Count} 项未动。",
+            raw, null, remaining);
+    }
+
+    /// <summary>
+    /// LEGACY bulk operation retained for service compatibility and existing service tests only.
+    /// The original BCU dialog no longer exposes or calls this method; single-package upgrades must
+    /// use <see cref="UpdatePackageAsync"/> after explicit per-item confirmation.
     /// </summary>
     public async Task<UniGetUiWriteResult> UpdateManagerAsync(
         string managerId,
@@ -401,6 +507,19 @@ public sealed class UniGetUiService
 
     private static UniGetUiWriteResult WriteFailed(string error, string raw) =>
         new(UniGetUiVerificationStatus.Failed, error, raw, error, Array.Empty<UniGetUiPackageInfo>());
+
+    private static bool MatchesPackage(UniGetUiPackageInfo package, string managerId, string packageId) =>
+        string.Equals(package.Manager, managerId, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(package.Id, packageId, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTimeoutLikeError(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) return false;
+        return error.Contains("超时", StringComparison.Ordinal)
+            || error.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("time limit", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static UniGetUiReadResult<T> ReadFail<T>(string? error, string raw) where T : class =>
         new(false, error ?? "UniGetUI 命令失败。", null, raw);

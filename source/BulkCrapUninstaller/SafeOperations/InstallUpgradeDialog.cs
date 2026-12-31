@@ -44,8 +44,9 @@ public sealed class InstallUpgradeDialog : Form
     private readonly Button _unigetSearch = new();
     private readonly Button _unigetCheckUpdates = new();
     private readonly ComboBox _unigetPackage = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox _unigetUpdateTarget = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Button _unigetInstall = new();
-    private readonly Button _unigetUpdateAll = new();
+    private readonly Button _unigetUpdateSelected = new();
 
     private readonly RichTextBox _installerOutput = new();
     private readonly RichTextBox _wingetOutput = new();
@@ -91,6 +92,7 @@ public sealed class InstallUpgradeDialog : Form
     private List<UniGetUiManagerInfo> _unigetManagers = new();
     private List<UniGetUiPackageInfo> _unigetSearchResults = new();
     private List<UniGetUiPackageInfo> _unigetUpdates = new();
+    private List<UniGetUiPackageInfo> _unigetUpgradeCandidates = new();
     private bool _suppressUniGetUiInvalidation;
 
     /// <summary>Production constructor used by the original BCU main window's Security Tools menu.</summary>
@@ -177,6 +179,8 @@ public sealed class InstallUpgradeDialog : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+        _unigetUpdates = new List<UniGetUiPackageInfo>();
+        ClearUniGetuiUpdateChoices();
         _unigetSession.Dispose();
         base.OnFormClosed(e);
     }
@@ -186,6 +190,8 @@ public sealed class InstallUpgradeDialog : Form
         if (disposing)
         {
             try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+            _unigetUpdates = new List<UniGetUiPackageInfo>();
+            _unigetUpgradeCandidates = new List<UniGetUiPackageInfo>();
             _unigetSession.Dispose();
             _lifetimeCts.Dispose();
         }
@@ -230,15 +236,17 @@ public sealed class InstallUpgradeDialog : Form
         _unigetQuery.AccessibleName = "UniGetUI 只读搜索关键词";
         _unigetManager.AccessibleName = "UniGetUI 包管理器";
         _unigetPackage.AccessibleName = "UniGetUI 搜索结果";
+        _unigetUpdateTarget.AccessibleName = "UniGetUI 可升级包";
         _unigetManager.DropDownStyle = ComboBoxStyle.DropDownList;
         _unigetPackage.DropDownStyle = ComboBoxStyle.DropDownList;
+        _unigetUpdateTarget.DropDownStyle = ComboBoxStyle.DropDownList;
 
         ConfigureReadOnlyBox(_unigetOutput);
         _unigetOutput.AccessibleName = "UniGetUI 聚合后端状态、搜索结果与升级结果";
         _unigetOutput.Text =
             "此页调用随 BCU 内置的官方 UniGetUI headless 后端（uniget CLI），统一驱动 Winget、Scoop、Chocolatey 等已安装的包管理器。\r\n" +
             "它不经过 BCU 受保护宿主，也不使用原版旧直接写入路径；安装/升级由 UniGetUI 和对应官方包管理器执行，必要时由它们自己请求 UAC。\r\n" +
-            "只读搜索和更新检查不会修改软件；安装与批量升级必须由你确认后才会提交，完成后会回读核验，不自动重启或清理。";
+            "只读搜索和更新检查不会修改软件；安装与单包升级必须由你确认后才会提交，每次只升级你选中的一项，不会一次升级该管理器的多项；完成后会回读核验，不自动重启或清理。";
         ConfigureReadOnlyBox(_installerOutput);
         _installerOutput.AccessibleName = "安装包检验与预览只读证据";
         _installerOutput.Text =
@@ -386,7 +394,7 @@ public sealed class InstallUpgradeDialog : Form
     {
         var group = new GroupBox
         {
-            Text = "2. 搜索、安装与升级（只读操作不更改软件）",
+            Text = "2. 搜索、安装与单包升级（只读操作不更改软件）",
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
@@ -397,31 +405,35 @@ public sealed class InstallUpgradeDialog : Form
         StyleButton(_unigetSearch, "搜索（只读）", async (_, _) => await SearchUniGetuiPackagesAsync());
         StyleButton(_unigetCheckUpdates, "检查可用更新（只读）", async (_, _) => await CheckUniGetuiUpdatesAsync());
         StyleButton(_unigetInstall, "通过 UniGetUI 安装所选包…", async (_, _) => await InstallSelectedUniGetuiPackageAsync());
-        StyleButton(_unigetUpdateAll, "升级该管理器的全部更新…", async (_, _) => await UpdateSelectedUniGetuiManagerAsync());
+        StyleButton(_unigetUpdateSelected, "升级所选更新（单包）…", async (_, _) => await UpdateSelectedUniGetuiPackageAsync());
         _unigetManager.Width = OriginalDialogLayout.Scale(220);
         _unigetPackage.Width = OriginalDialogLayout.Scale(460);
+        _unigetUpdateTarget.Width = OriginalDialogLayout.Scale(460);
 
         _unigetManager.SelectedIndexChanged += (_, _) =>
         {
             if (_suppressUniGetUiInvalidation) return;
             ClearUniGetuiPackageSelection();
             _unigetUpdates = new List<UniGetUiPackageInfo>();
+            ClearUniGetuiUpdateChoices();
             if (IsAlive) UpdateButtons();
         };
         _unigetQuery.TextChanged += (_, _) =>
         {
             if (_suppressUniGetUiInvalidation) return;
             ClearUniGetuiPackageSelection();
+            _unigetUpdates = new List<UniGetUiPackageInfo>();
+            ClearUniGetuiUpdateChoices();
             if (IsAlive) UpdateButtons();
         };
         _unigetPackage.SelectedIndexChanged += (_, _) => { if (IsAlive) UpdateButtons(); };
+        _unigetUpdateTarget.SelectedIndexChanged += (_, _) => { if (IsAlive) UpdateButtons(); };
 
         layout.Controls.Add(CreateFieldRow("包管理器：", _unigetManager, false, _unigetCheckUpdates), 0, 0);
         layout.Controls.Add(CreateFieldRow("搜索关键词：", _unigetQuery, _unigetSearch), 0, 1);
         layout.Controls.Add(CreateFieldRow("搜索结果：", _unigetPackage, false, _unigetInstall), 0, 2);
-        var upgradeRow = CreateActionRow(_unigetUpdateAll);
-        layout.Controls.Add(upgradeRow, 0, 3);
-        ConfigureHintLabel(_unigetHint, "选择已就绪的包管理器后搜索；安装或升级前会再次要求确认。");
+        layout.Controls.Add(CreateFieldRow("可升级项：", _unigetUpdateTarget, false, _unigetUpdateSelected), 0, 3);
+        ConfigureHintLabel(_unigetHint, "选择已就绪的包管理器后搜索或检查更新；安装或单包升级前会再次要求确认。");
         layout.Controls.Add(_unigetHint, 0, 4);
         group.Controls.Add(layout);
         FitWrappedLabel(group, OriginalDialogLayout.Scale(34), _unigetHint);
@@ -890,7 +902,9 @@ public sealed class InstallUpgradeDialog : Form
             && string.Equals(selectedPackage.Manager, unigetManagerId, StringComparison.OrdinalIgnoreCase)
             && UniGetUiService.TryValidatePackageId(selectedPackage.Id, out _)
             && UniGetUiService.TryValidateVersion(selectedPackage.Version, out _);
-        var canUpgradeAll = unigetManagerReady && _unigetUpdates.Count > 0;
+        var selectedUpdate = SelectedUniGetuiUpdate();
+        var canUpdatePackage = unigetManagerReady && selectedUpdate != null
+            && IsUniGetuiUpdateEligible(selectedUpdate, unigetManagerId);
 
         _refreshHost.Enabled = !blocked;
         _url.Enabled = !blocked;
@@ -929,8 +943,9 @@ public sealed class InstallUpgradeDialog : Form
         _unigetSearch.Enabled = !blocked && unigetManagerReady;
         _unigetCheckUpdates.Enabled = !blocked && unigetManagerReady;
         _unigetPackage.Enabled = !blocked && unigetReady && _unigetSearchResults.Count > 0;
+        _unigetUpdateTarget.Enabled = !blocked && unigetManagerReady && _unigetUpdateTarget.Items.Count > 0;
         _unigetInstall.Enabled = !blocked && canInstallPackage;
-        _unigetUpdateAll.Enabled = !blocked && canUpgradeAll;
+        _unigetUpdateSelected.Enabled = !blocked && canUpdatePackage;
         _unigetHint.Text = blocked
             ? "正在处理，请稍候…UniGetUI 操作已临时禁用，避免重复提交。"
             : !_unigetSession.IsBundlePresent
@@ -941,13 +956,19 @@ public sealed class InstallUpgradeDialog : Form
                         ? "当前没有已启用且就绪的包管理器；请先安装并启用对应的官方包管理器（本页不会自动安装它们）。"
                         : !unigetManagerReady
                             ? "请选择一个已启用且就绪的包管理器。"
-                            : selectedPackage != null && !canInstallPackage
-                                ? "所选包 ID 或版本不能通过校验，无法安装；请重新搜索选择。"
-                                : selectedPackage != null
-                                    ? $"将调用 UniGetUI：{unigetManagerId} → {selectedPackage.Name}（{selectedPackage.Id}，{selectedPackage.Version}）。点击后仍需确认。"
-                                    : canUpgradeAll
-                                        ? $"该管理器有 {_unigetUpdates.Count} 个可升级项；点击升级后仍需确认，只升级这一个管理器。"
-                                        : "可搜索并安装包；批量升级前请先点击“检查可用更新（只读）”。";
+                            : selectedUpdate != null && !canUpdatePackage
+                                ? "所选可升级项的包 ID 或目标新版本不能通过校验，无法升级；未调用 UniGetUI。"
+                                : selectedUpdate != null
+                                    ? $"将仅通过 UniGetUI 升级单包：{unigetManagerId} → {DisplayName(selectedUpdate)}（{selectedUpdate.Id}）：{DisplayVersion(selectedUpdate.Version)} → {selectedUpdate.NewVersion.Trim()}。不会升级其他项；点击后仍需确认。"
+                                    : selectedPackage != null && !canInstallPackage
+                                        ? "所选包 ID 或版本不能通过校验，无法安装；请重新搜索选择。"
+                                        : selectedPackage != null
+                                            ? $"将调用 UniGetUI：{unigetManagerId} → {selectedPackage.Name}（{selectedPackage.Id}，{selectedPackage.Version}）。点击后仍需确认。"
+                                            : _unigetUpdateTarget.Items.Count > 0
+                                                ? $"发现 {_unigetUpdateTarget.Items.Count} 个可核对目标版本的可升级项；请选择一个；点击升级后只升级所选单包并再次确认。"
+                                                : _unigetUpdates.Count > 0
+                                                    ? "发现可升级项，但没有目标新版本可校验、管理器匹配的单包升级项；不会提供升级。"
+                                                    : "可搜索并安装包；单包升级前请先点击“检查可用更新（只读）”。";
     }
 
     // ---------- UniGetUI official headless backend ----------
@@ -1063,6 +1084,7 @@ public sealed class InstallUpgradeDialog : Form
         }
         finally { _suppressUniGetUiInvalidation = false; }
         _unigetUpdates = new List<UniGetUiPackageInfo>();
+        ClearUniGetuiUpdateChoices();
         ClearUniGetuiPackageSelection();
 
         var sb = new System.Text.StringBuilder();
@@ -1102,6 +1124,7 @@ public sealed class InstallUpgradeDialog : Form
         finally { _suppressUniGetUiInvalidation = false; }
         ClearUniGetuiPackageSelection();
         _unigetUpdates = new List<UniGetUiPackageInfo>();
+        ClearUniGetuiUpdateChoices();
     }
 
     private void ClearUniGetuiPackageSelection()
@@ -1114,6 +1137,92 @@ public sealed class InstallUpgradeDialog : Form
             _unigetSearchResults = new List<UniGetUiPackageInfo>();
         }
         finally { _suppressUniGetUiInvalidation = false; }
+    }
+
+    private void ClearUniGetuiUpdateChoices()
+    {
+        if (_unigetUpdateTarget.IsDisposed) return;
+        _suppressUniGetUiInvalidation = true;
+        try
+        {
+            _unigetUpdateTarget.BeginUpdate();
+            try
+            {
+                _unigetUpdateTarget.Items.Clear();
+                _unigetUpdateTarget.SelectedIndex = -1;
+                _unigetUpgradeCandidates = new List<UniGetUiPackageInfo>();
+            }
+            finally { _unigetUpdateTarget.EndUpdate(); }
+        }
+        finally { _suppressUniGetUiInvalidation = false; }
+    }
+
+    private void RebuildUniGetuiUpdateChoices(bool preserveSelection)
+    {
+        var selected = preserveSelection ? SelectedUniGetuiUpdate() : null;
+        var selectedId = selected?.Id;
+        var selectedManager = selected?.Manager;
+        var selectedNewVersion = selected?.NewVersion?.Trim();
+        var manager = CurrentUniGetuiManager();
+        if (_unigetUpdateTarget.IsDisposed) return;
+        _suppressUniGetUiInvalidation = true;
+        try
+        {
+            _unigetUpdateTarget.BeginUpdate();
+            try
+            {
+                _unigetUpdateTarget.Items.Clear();
+                _unigetUpgradeCandidates = new List<UniGetUiPackageInfo>();
+                foreach (var update in _unigetUpdates)
+                {
+                    if (!IsUniGetuiUpdateEligible(update, manager)) continue;
+                    _unigetUpgradeCandidates.Add(update);
+                    _unigetUpdateTarget.Items.Add(FormatUniGetuiUpdateChoice(update));
+                }
+                var restoreIndex = -1;
+                if (!string.IsNullOrEmpty(selectedId) && !string.IsNullOrEmpty(selectedManager) && selectedNewVersion != null)
+                {
+                    for (var i = 0; i < _unigetUpgradeCandidates.Count; i++)
+                    {
+                        var candidate = _unigetUpgradeCandidates[i];
+                        if (string.Equals(candidate.Id, selectedId, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(candidate.Manager, selectedManager, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(candidate.NewVersion.Trim(), selectedNewVersion, StringComparison.OrdinalIgnoreCase))
+                        {
+                            restoreIndex = i;
+                            break;
+                        }
+                    }
+                }
+                _unigetUpdateTarget.SelectedIndex = restoreIndex;
+            }
+            finally { _unigetUpdateTarget.EndUpdate(); }
+        }
+        finally { _suppressUniGetUiInvalidation = false; }
+    }
+
+    private static string DisplayName(UniGetUiPackageInfo package) =>
+        string.IsNullOrWhiteSpace(package.Name) ? package.Id : package.Name.Trim();
+
+    private static string DisplayVersion(string? version) =>
+        string.IsNullOrWhiteSpace(version) ? "未知版本" : version.Trim();
+
+    private static string FormatUniGetuiUpdateChoice(UniGetUiPackageInfo package) =>
+        $"{DisplayName(package)}（{package.Id}）：{DisplayVersion(package.Version)} → {package.NewVersion.Trim()}";
+
+    private static bool IsUniGetuiUpdateEligible(UniGetUiPackageInfo? package, string? managerId)
+    {
+        if (package == null || string.IsNullOrEmpty(managerId) || !package.IsUpgradable) return false;
+        if (!string.Equals(package.Manager, managerId, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!UniGetUiService.TryValidatePackageId(package.Id, out _)) return false;
+        var targetVersion = (package.NewVersion ?? string.Empty).Trim();
+        return targetVersion.Length > 0 && UniGetUiService.TryValidateVersion(targetVersion, out _);
+    }
+
+    private UniGetUiPackageInfo SelectedUniGetuiUpdate()
+    {
+        var index = _unigetUpdateTarget.SelectedIndex;
+        return index >= 0 && index < _unigetUpgradeCandidates.Count ? _unigetUpgradeCandidates[index] : null;
     }
 
     private string CurrentUniGetuiManager() => _unigetManager.SelectedItem as string;
@@ -1202,6 +1311,7 @@ public sealed class InstallUpgradeDialog : Form
         if (string.IsNullOrEmpty(manager)) { _statusLabel.Text = "尚未选择已就绪的 UniGetUI 管理器；未检查更新。"; return; }
         SetBusy(true);
         _unigetUpdates = new List<UniGetUiPackageInfo>();
+        ClearUniGetuiUpdateChoices();
         _unigetOutput.Text = $"正在通过 UniGetUI 检查 {manager} 的可用更新（只读，刷新可能需要一些时间）…";
         try
         {
@@ -1216,9 +1326,13 @@ public sealed class InstallUpgradeDialog : Form
                 return;
             }
             _unigetUpdates = result.Data.ToList();
+            RebuildUniGetuiUpdateChoices(preserveSelection: false);
             var sb = new System.Text.StringBuilder();
             sb.AppendLine($"UniGetUI 只读更新检查 — 管理器={manager}，可升级项 {_unigetUpdates.Count} 个。");
-            sb.AppendLine("尚未执行任何升级；升级前还会再次确认。");
+            sb.AppendLine("尚未执行任何升级；每次只允许选择一个可核对目标版本的单包，确认后也只升级该项。");
+            sb.AppendLine(_unigetUpgradeCandidates.Count > 0
+                ? $"可选择单包升级项 {_unigetUpgradeCandidates.Count} 个（仅显示可升级、管理器匹配且目标新版本可校验的项）。"
+                : "没有目标新版本可校验、管理器匹配的单包升级项；不会提供升级。");
             sb.AppendLine();
             sb.Append(_unigetUpdates.Count == 0 ? "没有发现可升级项。" : FormatPackageLines(_unigetUpdates));
             sb.Append(RawBlock(result.RawOutput));
@@ -1318,7 +1432,7 @@ public sealed class InstallUpgradeDialog : Form
         }
     }
 
-    public async Task UpdateSelectedUniGetuiManagerAsync()
+    public async Task UpdateSelectedUniGetuiPackageAsync()
     {
         if (_busy || _launching || !IsAlive) return;
         var backend = RequireUniGetuiBackend();
@@ -1327,60 +1441,106 @@ public sealed class InstallUpgradeDialog : Form
         if (string.IsNullOrEmpty(manager))
         {
             _statusLabel.Text = "尚未选择已就绪的 UniGetUI 管理器；未执行升级。";
+            UpdateButtons();
             return;
         }
         if (_unigetUpdates.Count == 0)
         {
-            _statusLabel.Text = "该管理器尚未检查出可升级项。请先点击“检查可用更新（只读）”；未执行升级。";
+            _statusLabel.Text = "尚未检查出可升级项。请先点击“检查可用更新（只读）”；未执行升级。";
+            UpdateButtons();
+            return;
+        }
+        var package = SelectedUniGetuiUpdate();
+        if (package == null)
+        {
+            _statusLabel.Text = _unigetUpdateTarget.Items.Count == 0
+                ? "当前没有目标新版本可校验、管理器匹配的单包升级项可选；未执行升级。"
+                : "请先在下拉列表中选择一个可升级项；未执行升级。";
+            UpdateButtons();
+            return;
+        }
+        if (!IsUniGetuiUpdateEligible(package, manager))
+        {
+            _statusLabel.Text = "所选可升级项不能升级：仅允许当前管理器、可升级且包 ID/目标新版本通过校验的项；未调用升级。";
+            UpdateButtons();
+            return;
+        }
+        if (!UniGetUiService.TryValidatePackageId(package.Id, out var idReason))
+        {
+            _statusLabel.Text = "所选包不能升级：" + idReason + " 未调用升级。";
+            UpdateButtons();
+            return;
+        }
+        var targetVersion = package.NewVersion.Trim();
+        if (targetVersion.Length == 0)
+        {
+            _statusLabel.Text = "所选包没有目标新版本，无法回读核对；未调用升级。";
+            UpdateButtons();
+            return;
+        }
+        if (!UniGetUiService.TryValidateVersion(targetVersion, out var versionReason))
+        {
+            _statusLabel.Text = "所选包目标新版本不能通过校验：" + versionReason + " 未调用升级。";
             UpdateButtons();
             return;
         }
 
-        var planned = _unigetUpdates.ToList();
-        var details = string.Join("\r\n", planned.Take(20).Select(p =>
-            "• " + p.Name + "（" + p.Id + "）：" + (string.IsNullOrWhiteSpace(p.NewVersion) ? p.Version + " → 新版本由管理器决定" : p.Version + " → " + p.NewVersion)));
-        if (planned.Count > 20) details += "\r\n…另有 " + (planned.Count - 20) + " 项。";
+        var displayName = DisplayName(package);
+        var currentText = DisplayVersion(package.Version);
+        var sourceText = string.IsNullOrWhiteSpace(package.Source)
+            ? "（未提供，由 UniGetUI 默认源/管理器决定）"
+            : package.Source.Trim();
         var confirm =
-            "即将通过官方 UniGetUI 聚合后端升级管理器 “" + manager + "” 的全部可用更新（只升级这一个管理器）：\r\n\r\n" +
-            details + "\r\n\r\n" +
+            "即将通过官方 UniGetUI 聚合后端仅升级以下一个软件包（不会升级该管理器的其他可升级项）：\r\n\r\n" +
+            "管理器：" + manager + "\r\n" +
+            "包名：" + displayName + "\r\n" +
+            "包 ID：" + package.Id + "\r\n" +
+            "当前版本：" + currentText + "\r\n" +
+            "目标新版本：" + targetVersion + "\r\n" +
+            "来源证据：" + sourceText + "\r\n\r\n" +
             "风险说明：\r\n" +
-            "• 将调用该官方包管理器执行升级；包管理器/安装器可能请求 UAC、需要交互或提示重启。\r\n" +
-            "• 此操作不经过 BCU 受保护宿主，也不经过原版旧直接写入路径。\r\n" +
-            "• BCU 不会自动重启、不会自动清理、不会自动重试，也不会升级其他管理器。\r\n" +
-            "• 完成后会刷新该管理器的可用更新列表并回读核验；仍可升级或无法核验时不会宣称成功。\r\n\r\n" +
-            "是否确认继续升级这 " + planned.Count + " 项？";
-        if (!_confirmUniGetUiAction(confirm, "确认通过 UniGetUI 升级全部更新"))
+            "• 此操作由 UniGetUI 和对应官方包管理器执行，不经过 BCU 受保护宿主；BCU 不直接运行安装器。\r\n" +
+            "• 包管理器或安装器可能请求 UAC、需要交互或提示重启；第三方代码以管理员运行即进入管理员信任域，可能修改系统。\r\n" +
+            "• 只升级所选这一项，不会升级该管理器的其他可升级项，也不会升级其他管理器。\r\n" +
+            "• 不会自动重试、自动重启或自动清理；若结果不明确或等待超时只会标记未验证，不会自动重试。\r\n" +
+            "• 完成后会刷新已安装与可升级列表并回读核验：安装版本必须等于目标新版本，且该项必须不再出现在可升级列表中；否则标记未验证。\r\n\r\n" +
+            "是否确认仅升级这一项？";
+        if (!_confirmUniGetUiAction(confirm, "确认通过 UniGetUI 升级所选单包"))
         {
-            _statusLabel.Text = "已取消通过 UniGetUI 升级；未调用升级命令，没有执行任何更改。";
+            _statusLabel.Text = "已取消通过 UniGetUI 升级所选单包；未调用升级命令，没有执行任何更改。";
+            UpdateButtons();
             return;
         }
 
-        var expectedIds = planned.Select(p => p.Id)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
         SetBusy(true);
-        _unigetOutput.Text = $"已确认。正在通过 UniGetUI 升级 {manager} 的全部可用更新（{planned.Count} 项）；如出现 UAC/交互提示请按官方提示处理，可能需要一些时间…";
+        _unigetOutput.Text = $"已确认。正在通过 UniGetUI 仅升级 {displayName}（{package.Id}）：{currentText} → {targetVersion}；不会升级其他项。如出现 UAC/交互提示请按官方提示处理，可能需要一些时间…";
         try
         {
-            var result = await _unigetUi.UpdateManagerAsync(manager, expectedIds,
-                UniGetUiService.DefaultUpdateTimeoutSeconds, _lifetimeCts.Token);
+            var result = await _unigetUi.UpdatePackageAsync(manager, package.Id, package.NewVersion, _lifetimeCts.Token);
             if (!IsAlive) return;
             if (result.Verification != UniGetUiVerificationStatus.Failed)
+            {
                 _unigetUpdates = result.RemainingUpdates.ToList();
+                RebuildUniGetuiUpdateChoices(preserveSelection: true);
+            }
             ShowUniGetuiWriteResult("升级", result);
-            _statusLabel.Text = "UniGetUI 升级结果：" + VerificationLabel(result.Verification) +
-                                (result.Verification == UniGetUiVerificationStatus.Verified && _unigetUpdates.Count > 0
-                                    ? $"；仍有 {_unigetUpdates.Count} 个其他可升级项。"
-                                    : "。");
+            _unigetOutput.Text = $"本次仅升级所选单包：{displayName}（{package.Id}）：{currentText} → {targetVersion}\r\n" + _unigetOutput.Text;
+            _statusLabel.Text = "UniGetUI 单包升级结果：" + VerificationLabel(result.Verification) +
+                                (result.Verification == UniGetUiVerificationStatus.Verified
+                                    ? (_unigetUpdates.Count > 0
+                                        ? $"；其他 {_unigetUpdates.Count} 个可升级项未动。"
+                                        : "；该管理器当前无其他可升级项。")
+                                    : result.Verification == UniGetUiVerificationStatus.Unverified
+                                        ? "；结果未验证，不自动重试。"
+                                        : "；升级命令未成功，不自动重试。");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             if (IsAlive)
             {
-                _unigetOutput.Text = "UniGetUI 升级调用异常：" + ex.Message + "\r\n未获得可验证结果；不会自动重试。";
-                _statusLabel.Text = "UniGetUI 升级调用未完成；结果未知，未自动重试。";
+                _unigetOutput.Text = "UniGetUI 单包升级调用异常：" + ex.Message + "\r\n未获得可验证结果；不会自动重试。";
+                _statusLabel.Text = "UniGetUI 单包升级调用未完成；结果未知，未自动重试。";
             }
         }
         finally { SetBusy(false); }
