@@ -148,9 +148,15 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "BCU-Agent-Dev-windows-x64-$GITHUB_SHA" --dir release-assets
-          ls -la release-assets
-          expected="$(tr -d '\r' < release-assets/BCU-Agent-Dev.zip.sha256 | awk '{print $1}')"
-          actual="$(sha256sum release-assets/BCU-Agent-Dev.zip | awk '{print $1}')"
+          find release-assets -maxdepth 5 -type f -ls
+          zip_file="$(find release-assets -type f -name 'BCU-Agent-Dev.zip' -print -quit)"
+          sidecar_file="$(find release-assets -type f -name 'BCU-Agent-Dev.zip.sha256' -print -quit)"
+          if [ -z "$zip_file" ] || [ -z "$sidecar_file" ]; then
+            echo "::error::Downloaded artifact is missing the installer zip or its SHA256 sidecar"
+            exit 1
+          fi
+          expected="$(tr -d '\r' < "$sidecar_file" | awk '{print $1}')"
+          actual="$(sha256sum "$zip_file" | awk '{print $1}')"
           echo "CI_BUILT_ZIP_SHA256=$actual"
           if [ "$expected" != "$actual" ]; then
             echo "::error::Downloaded CI installer zip does not match its sidecar SHA256"
@@ -163,6 +169,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          zip_file="$(find release-assets -type f -name 'BCU-Agent-Dev.zip' -print -quit)"
+          sidecar_file="$(find release-assets -type f -name 'BCU-Agent-Dev.zip.sha256' -print -quit)"
+          readme_file="$(find release-assets -type f -name 'DEV_INSTALLER.md' -print -quit)"
+          if [ -z "$zip_file" ] || [ -z "$sidecar_file" ] || [ -z "$readme_file" ]; then
+            echo "::error::Release assets are incomplete"
+            exit 1
+          fi
           cat > release-notes.md <<EOF
           # BCU Agent development build ${GITHUB_REF_NAME}
 
@@ -185,9 +198,9 @@ jobs:
           Source, build logs, test results and checksums remain available in the GitHub Actions run.
           EOF
           gh release create "$GITHUB_REF_NAME" \
-            release-assets/BCU-Agent-Dev.zip \
-            release-assets/BCU-Agent-Dev.zip.sha256 \
-            release-assets/DEV_INSTALLER.md \
+            "$zip_file" \
+            "$sidecar_file" \
+            "$readme_file" \
             --repo "$GITHUB_REPOSITORY" \
             --title "BCU Agent Dev $GITHUB_REF_NAME" \
             --prerelease \
