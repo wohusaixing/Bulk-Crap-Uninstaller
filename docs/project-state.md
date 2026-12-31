@@ -17,6 +17,7 @@
 - 单包升级替代批量：原版 UniGetUI 页已改为选择单个可升级项、展示 `当前→目标`、二次确认后调用固定 `package update --manager <id> --id <pkg> --wait true`，再双回读（已安装版本==目标新版本且该项不再可升级）才 Verified；超时/不明确标 Unverified 不重试。旧批量 UI 入口及 handler 已删除（`UpdateManagerAsync` 仅标 LEGACY 保留服务测试，不被 UI 调用）。真实低风险验收（父代理直接调用 Shared 服务 + 内置 headless，不经过原版按钮）：全新便携 `jq 1.8.1` 由 `InstallAsync` 安装并 Verified；刷新得到 `1.8.1→1.8.2`；`UpdatePackageAsync` 仅升级该包到 `1.8.2` 并 Verified，其余 26 个可升级项未动、其他 Winget 包版本零变化；官方 `winget uninstall` 后官方与全新 UniGetUI 会话恢复 199 已安装/26 可更新且无 jq，测试期间的 `%TEMP%\WinGet` 等临时缓存/测试日志已清理。原版 UI 写路径仍是 fake runner 覆盖 + 真实只读检查 26 项；未在 UI 真实点击执行写操作，未测试需 UAC 的管理器升级。
 - 安装包经独立安全审查发现预植 marker/旧 DACL/32 位 PowerShell/PATH signtool/不完整回滚等问题后全部修复：读取 marker 前校验已有目录 owner/DACL/reparse 并拒绝普通用户可预植目录；.NET 重建每对象全新受保护 DACL 并读回；证书按实际 My 私钥/主体/代码签名 EKU 身份校验后才复用/清理；升级前备份旧 app/host/卸载脚本/注册表/marker 并回滚；卸载脚本固定在受保护 Program Files，ARP `UninstallString` 经 `-Verb RunAs` 自提权；64 位进程强制；signtool 仅从受保护 Program Files 且 Microsoft 有效签名路径解析。最终包 758 文件（754 payload），清单全量匹配；UniGetUI 始终从固定官方归档重建为 87 文件干净便携包，不含本机 `Settings`/缓存/会话日志；PS5.1/7 AST 0 错误，非管理员运行安装/卸载 exit 1。真实管理员安装/UAC/ACL 写入/签名信任/卸载自删仍未动态验证。
 
+- 上游 issue triage 已记录到 [upstream-issues-triage.md](upstream-issues-triage.md)（2026-12-31 快照：上游 BCUninstaller/Bulk-Crap-Uninstaller HEAD 30da6093，170 open issues/39 open PRs）。仅只读筛选与建议优先级，**尚未按 issue 开修、未评论/关闭上游 issue、未提交上游 PR**；先选安全清理/自动化可靠性/隐私运行时相关候选项。
 ## 2. 用户已确认的产品语义
 
 1. **最终范围（用户最新扩展）**：安装、卸载、残留清理、**升级**。安装/升级来源包括 winget（任意注册源）、Scoop、厂商官网、GitHub Release；具体来源与风险必须展示确认。卸载/安装要逐步覆盖上游主要软件类型，不能长期只支持极少数；这是产品范围，不代表已经实现。**显式升级**是独立流程，普通安装仍不能偷偷升级已装包。
