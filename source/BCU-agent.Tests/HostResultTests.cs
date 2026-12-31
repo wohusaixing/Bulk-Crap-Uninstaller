@@ -64,7 +64,7 @@ public sealed class HostResultTests
         Assert.IsFalse(missing.Available);
         StringAssert.Contains(missing.UnavailableReason, "missing required fields");
         var presenter = HostResultPresenter.Build(bad, Array.Empty<HostResultEnvelope>(), true, null, DateTimeOffset.UtcNow);
-        StringAssert.Contains(presenter.Text, "DISPLAY ONLY");
+        StringAssert.Contains(presenter.Text, "仅用于显示");
         Assert.IsNull(store.ListRecent().FirstOrDefault());
     }
 
@@ -79,21 +79,21 @@ public sealed class HostResultTests
         var requested = now.AddSeconds(-30);
         var waiting = HostResultPresenter.Build(store.ReadLatest(), store.ListRecent(), true, requested, now);
         Assert.IsFalse(waiting.HasNewResult);
-        StringAssert.Contains(waiting.State, "Waiting for a new");
-        StringAssert.Contains(waiting.Text, "previous result");
+        StringAssert.Contains(waiting.State, "正在等待新的受保护宿主结果");
+        StringAssert.Contains(waiting.Text, "先前结果");
 
         var fresh = Envelope(Guid.NewGuid(), requested.AddSeconds(2), now, "Failed", "New action");
         store.Save(fresh);
         var completed = HostResultPresenter.Build(store.ReadLatest(), store.ListRecent(), true, requested, now);
         Assert.IsTrue(completed.HasNewResult);
-        StringAssert.Contains(completed.State, "Failed");
+        StringAssert.Contains(completed.State, "失败");
         StringAssert.Contains(completed.Text, "New action");
 
         var oldLatest = new HostResultLoad(true, null, old);
         var lateRequest = old.FinishedAtUtc.AddSeconds(1);
         var timedOut = HostResultPresenter.Build(oldLatest, new[] { old }, true, lateRequest, lateRequest.AddMinutes(6));
         Assert.IsFalse(timedOut.HasNewResult);
-        StringAssert.Contains(timedOut.State, "outcome is unknown");
+        StringAssert.Contains(timedOut.State, "结果未知");
     }
 
     [TestMethod]

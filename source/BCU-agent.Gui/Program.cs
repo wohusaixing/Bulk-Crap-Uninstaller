@@ -16,8 +16,8 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => MessageBox.Show("The workbench encountered an unexpected error:\n" + e.Exception.Message,
-            "BCU Agent", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        Application.ThreadException += (_, e) => MessageBox.Show("软件管理工作台遇到未预期的错误：\n" + e.Exception.Message,
+            UiText.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
         Application.Run(new MainForm());
         return 0;
     }

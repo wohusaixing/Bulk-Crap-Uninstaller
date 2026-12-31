@@ -425,15 +425,15 @@ public sealed class ScoopUpdateTests
         var mapped = area.App("demo", "1.2.3");
 
         Assert.IsTrue(ScoopUpdateUiPolicy.CanCheck(service, mapped, false, out var ready), ready);
-        StringAssert.Contains(ready, "'demo'");
-        StringAssert.Contains(ready, "reads local metadata only");
+        StringAssert.Contains(ready, "“demo”");
+        StringAssert.Contains(ready, "仅读取本地元数据");
 
         Assert.IsFalse(ScoopUpdateUiPolicy.CanCheck(service, mapped, true, out var busy));
-        StringAssert.Contains(busy, "in progress");
+        StringAssert.Contains(busy, "正在进行");
         Assert.IsFalse(ScoopUpdateUiPolicy.CanCheck(service, null, false, out var none));
-        StringAssert.Contains(none, "Select an application");
+        StringAssert.Contains(none, "请先选择一个应用");
         Assert.IsFalse(ScoopUpdateUiPolicy.CanCheck(null, mapped, false, out var noService));
-        StringAssert.Contains(noService, "unavailable");
+        StringAssert.Contains(noService, "不可用");
 
         var unmapped = new AppRecord
         {
@@ -443,9 +443,9 @@ public sealed class ScoopUpdateTests
             InstallLocation = Path.Combine(area.Root, "other", "demo")
         };
         Assert.IsFalse(ScoopUpdateUiPolicy.CanCheck(service, unmapped, false, out var reason));
-        StringAssert.Contains(reason, "not under");
+        StringAssert.Contains(reason, "不在 Scoop 根目录");
         Assert.IsFalse(ScoopUpdateUiPolicy.CanCheck(new ScoopUpdateService(" "), mapped, false, out var unconfigured));
-        StringAssert.Contains(unconfigured, "empty");
+        StringAssert.Contains(unconfigured, "未配置");
     }
 
     private sealed class TempScoopRoot : IDisposable

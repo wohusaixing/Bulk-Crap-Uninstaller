@@ -17,25 +17,27 @@ public static class ScoopUpdateUiPolicy
     {
         if (busy)
         {
-            reason = "Another operation is in progress.";
+            reason = "另一个操作正在进行，请稍候。";
             return false;
         }
         if (service == null)
         {
-            reason = "Scoop update service is unavailable.";
+            reason = "Scoop 更新检查服务不可用。";
             return false;
         }
         if (app == null)
         {
-            reason = "Select an application, then run the read-only Scoop update check.";
+            reason = "请先选择一个应用，再执行只读 Scoop 更新检查。";
             return false;
         }
         if (!service.TryMapApp(app, out var appName, out var mappingReason))
         {
-            reason = mappingReason;
+            reason = service.Root == null
+                ? "未找到可用的 Scoop 根目录（未配置或路径无效）。"
+                : "所选应用的安装位置不在 Scoop 根目录的 apps\\<应用名> 布局下，不能从名称猜测映射。";
             return false;
         }
-        reason = "Selected app maps to Scoop app '" + appName + "' under " + service.Root + "; the check reads local metadata only.";
+        reason = $"所选应用映射到 Scoop 应用“{appName}”（根目录：{service.Root}）；仅读取本地元数据。";
         return true;
     }
 }

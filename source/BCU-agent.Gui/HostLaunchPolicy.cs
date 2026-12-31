@@ -41,12 +41,12 @@ public static class HostLaunchPolicy
     public static HostReadiness Inspect(bool exists, bool isReparsePoint, SignatureEvidence? signature)
     {
         if (!exists)
-            return new(false, "Protected host is not installed. Deploy and verify it before real actions; this GUI cannot install, uninstall or clean software directly.", null);
+            return new(false, "受保护宿主尚未安装。执行真实操作前必须先部署并验证它；本界面不会直接安装、卸载或清理软件。", null);
         if (isReparsePoint)
-            return new(false, "Protected host path is a reparse point; refusing to offer execution.", null);
+            return new(false, "受保护宿主路径是重解析点，出于安全考虑不提供执行入口。", null);
         if (signature?.Status != "valid" || string.IsNullOrWhiteSpace(signature.SignerSubject))
-            return new(false, "Protected host signature is not valid. Execution stays disabled until the administrator-provisioned host has a trusted Authenticode signature.", signature?.SignerSubject);
-        return new(true, "Protected host is present at the administrator-protected path with valid Authenticode evidence. The host will request UAC and show its own confirmation and verification.", signature.SignerSubject);
+            return new(false, "受保护宿主的数字签名无效。在管理员预置的宿主具有可信 Authenticode 签名之前，执行入口保持禁用。", signature?.SignerSubject);
+        return new(true, "受保护宿主已位于管理员保护路径，且 Authenticode 签名证据有效。宿主会请求 UAC，并展示它自己的确认窗口与核验结果。", signature.SignerSubject);
     }
 
     public static HostReadiness InspectProduction()
@@ -61,21 +61,21 @@ public static class HostLaunchPolicy
     public static string BuildUninstallArguments(string appId)
     {
         if (!AppId.IsMatch(appId))
-            throw new ArgumentException("The selected inventory id is not a valid local app-id.", nameof(appId));
+            throw new ArgumentException("所选盘点条目的本地应用 ID 无效。", nameof(appId));
         return "uninstall --app-id " + appId;
     }
 
     public static string BuildInstallArguments(Uri url, string sourceKind, string? expectedSha256)
     {
         if (!url.IsAbsoluteUri || url.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(url.Host) || !string.IsNullOrEmpty(url.UserInfo))
-            throw new ArgumentException("Only an absolute HTTPS URL without credentials may be sent to the host.", nameof(url));
+            throw new ArgumentException("只有不含凭据的绝对 HTTPS URL 才能提交给宿主。", nameof(url));
         if (sourceKind is not ("github" or "vendor"))
-            throw new ArgumentException("Source must be github or vendor.", nameof(sourceKind));
+            throw new ArgumentException("来源类型必须是 GitHub（github）或厂商官网（vendor）。", nameof(sourceKind));
         var args = "install --url " + Quote(url.AbsoluteUri) + " --source " + sourceKind;
         if (!string.IsNullOrWhiteSpace(expectedSha256))
         {
             if (!Hash.IsMatch(expectedSha256))
-                throw new ArgumentException("Expected SHA256 must be exactly 64 hexadecimal characters.", nameof(expectedSha256));
+                throw new ArgumentException("预期 SHA256 必须恰好为 64 位十六进制字符。", nameof(expectedSha256));
             args += " --sha256 " + expectedSha256.ToLowerInvariant();
         }
         return args;
@@ -108,14 +108,14 @@ public static class HostLaunchPolicy
     public static string BuildWingetInstallArguments(string packageId, string version)
     {
         if (!TryBuildWingetInstallArguments(packageId, version, out var arguments))
-            throw new ArgumentException("Winget execution requires an exact validated package id and version, with no extra options.", nameof(packageId));
+            throw new ArgumentException("Winget 安装需要经过校验的精确包 ID 与版本，不允许附加任何选项。", nameof(packageId));
         return arguments;
     }
 
     public static string BuildWingetInstallArguments(string packageId, string version, string source)
     {
         if (!TryBuildWingetInstallArguments(packageId, version, source, out var arguments))
-            throw new ArgumentException("Winget install requires a validated exact package id, version and registered source name, with no extra options.", nameof(packageId));
+            throw new ArgumentException("Winget 安装需要经过校验的精确包 ID、版本和已注册源名称，不允许附加任何选项。", nameof(packageId));
         return arguments;
     }
 
@@ -136,7 +136,7 @@ public static class HostLaunchPolicy
     public static string BuildWingetUninstallArguments(string packageId, string source)
     {
         if (!TryBuildWingetUninstallArguments(packageId, source, out var arguments))
-            throw new ArgumentException("Winget uninstall requires a validated exact package id and registered source name, with no extra options.", nameof(packageId));
+            throw new ArgumentException("Winget 卸载需要经过校验的精确包 ID 和已注册源名称，不允许附加任何选项。", nameof(packageId));
         return arguments;
     }
 
@@ -157,7 +157,7 @@ public static class HostLaunchPolicy
     public static string BuildWingetUpgradeArguments(string packageId, string source, string targetVersion)
     {
         if (!TryBuildWingetUpgradeArguments(packageId, source, targetVersion, out var arguments))
-            throw new ArgumentException("Winget upgrade requires a validated exact package id, registered source name and explicit target version, with no extra options.", nameof(packageId));
+            throw new ArgumentException("Winget 升级需要经过校验的精确包 ID、已注册源名称和显式目标版本，不允许附加任何选项。", nameof(packageId));
         return arguments;
     }
 
@@ -189,17 +189,17 @@ public static class HostLaunchPolicy
     public static string BuildGitHubUpgradeArguments(string appId, string repository, string tag, string assetName)
     {
         if (!TryBuildGitHubUpgradeArguments(appId, repository, tag, assetName, out var arguments))
-            throw new ArgumentException("GitHub upgrade requires an exact app id, owner/repository root, release tag and plain .msi/.exe asset name, with no extra options.", nameof(appId));
+            throw new ArgumentException("GitHub 升级需要精确的应用 ID、owner/repository 仓库根、发布标签和不含路径的 .msi/.exe 资产文件名，不允许附加任何选项。", nameof(appId));
         return arguments;
     }
 
     public static string BuildAuditArguments(int limit = 100)
     {
         if (limit is < 1 or > 500)
-            throw new ArgumentOutOfRangeException(nameof(limit), "Audit export limit must be between 1 and 500.");
+            throw new ArgumentOutOfRangeException(nameof(limit), "审计导出条数必须在 1 到 500 之间。");
         var arguments = "host-audit --limit " + limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (!CheckedAudit.IsMatch(arguments))
-            throw new ArgumentException("Audit export arguments are invalid.", nameof(limit));
+            throw new ArgumentException("审计导出参数无效。", nameof(limit));
         return arguments;
     }
 
@@ -209,10 +209,10 @@ public static class HostLaunchPolicy
     {
         var normalized = backupId?.Trim().ToLowerInvariant() ?? string.Empty;
         if (!BackupId.IsMatch(normalized))
-            throw new ArgumentException("Backup id must be exactly 32 lowercase hexadecimal GUID characters.", nameof(backupId));
+            throw new ArgumentException("备份 ID 必须恰好为 32 位小写十六进制 GUID 字符。", nameof(backupId));
         var arguments = "restore-backup --id " + normalized;
         if (!CheckedRestoreBackup.IsMatch(arguments))
-            throw new ArgumentException("Restore arguments are invalid.", nameof(backupId));
+            throw new ArgumentException("恢复备份参数无效。", nameof(backupId));
         return arguments;
     }
 
@@ -229,7 +229,7 @@ public static class HostLaunchPolicy
             || !(CheckedUninstall.IsMatch(checkedArguments) || CheckedInstall.IsMatch(checkedArguments) || CheckedWinget.IsMatch(checkedArguments) || CheckedWingetUninstall.IsMatch(checkedArguments) || CheckedWingetUpgrade.IsMatch(checkedArguments)
                 || CheckedGitHubUpgrade.IsMatch(checkedArguments)
                 || checkedAuditLimit || CheckedListBackups.IsMatch(checkedArguments) || CheckedRestoreBackup.IsMatch(checkedArguments)))
-            throw new ArgumentException("Only host high-level uninstall/install/Winget/GitHub upgrade/audit/backup intents are permitted.", nameof(checkedArguments));
+            throw new ArgumentException("只允许提交宿主的高阶卸载、安装、Winget/GitHub 升级、审计或备份意图。", nameof(checkedArguments));
         var host = ProtectedHostExecutable;
         return new ProcessStartInfo
         {

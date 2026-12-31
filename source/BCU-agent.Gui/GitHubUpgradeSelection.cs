@@ -25,60 +25,60 @@ public static class GitHubUpgradeSelection
         arguments = string.Empty;
         if (result == null || !string.Equals(checkedAppId, app.Id, StringComparison.Ordinal))
         {
-            reason = "Run the read-only GitHub update check for this application first.";
+            reason = "请先对当前应用执行只读 GitHub 更新检查。";
             return false;
         }
         if (result.Status != GitHubUpdateStatus.UpdateAvailable)
         {
             reason = result.Status == GitHubUpdateStatus.UpToDate
-                ? "The last GitHub check reports the installed version is already up to date."
-                : "The last GitHub check returned Unknown; no protected upgrade can be prepared.";
+                ? "最近一次 GitHub 检查显示已安装版本就是最新版本。"
+                : "最近一次 GitHub 检查结果为“未知”，无法准备受保护升级。";
             return false;
         }
         if (!GitHubUpdateService.TryMapRepository(app, out var mapped) || !SameRepository(mapped, result.Repository))
         {
-            reason = "The update result's repository does not match this application's explicit GitHub mapping.";
+            reason = "更新结果对应的仓库与当前应用明确映射的 GitHub 仓库不一致。";
             return false;
         }
         var installed = result.InstalledVersion ?? app.DisplayVersion;
         if (!GitHubReleaseVersion.TryCompare(result.LatestVersion, installed, out var comparison) || comparison <= 0)
         {
-            reason = "The reported release tag is not a reliably comparable version newer than the installed version.";
+            reason = "报告的发布标签无法可靠判断为高于已安装版本的新版本。";
             return false;
         }
         if (result.Assets.Count == 0)
         {
-            reason = "The inspected release reports no assets; no protected upgrade can be selected.";
+            reason = "该发布没有报告任何资产，无法选择受保护升级资产。";
             return false;
         }
         if (string.IsNullOrWhiteSpace(selectedAssetName))
         {
-            reason = "Select one release asset with a .msi or .exe filename.";
+            reason = "请选择一个文件名以 .msi 或 .exe 结尾的发布资产。";
             return false;
         }
         var matches = result.Assets.Where(x => string.Equals(x.Name, selectedAssetName, StringComparison.Ordinal)).ToList();
         if (matches.Count != 1)
         {
             reason = matches.Count == 0
-                ? "The selected asset is not in the inspected GitHub release result."
-                : "The release reports duplicate assets with the selected name; choose a release with a unique asset.";
+                ? "所选资产不在本次 GitHub 发布检查结果中。"
+                : "该发布报告了多个同名资产；请选择具有唯一资产的发布版本。";
             return false;
         }
         var asset = matches[0];
         if (!asset.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)
             && !asset.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
-            reason = "Only a .msi or .exe release asset can be selected for this protected upgrade path.";
+            reason = "此受保护升级路径只能选择 .msi 或 .exe 发布资产。";
             return false;
         }
         if (!HostLaunchPolicy.TryBuildGitHubUpgradeArguments(app.Id, mapped.Owner + "/" + mapped.Repository, result.LatestVersion, asset.Name, out arguments))
         {
-            reason = "The app id, repository, tag or asset filename does not pass the host launch policy.";
+            reason = "应用 ID、仓库、发布标签或资产文件名未通过宿主启动策略校验。";
             return false;
         }
         reason = asset.DigestSha256 == null
-            ? "The host will re-query this release, download the asset to protected staging, validate actual SHA256/signature (no GitHub digest was reported), and ask for its own confirmation."
-            : "The host will re-query this release, download the asset to protected staging, compare the GitHub digest and actual SHA256/signature, and ask for its own confirmation.";
+            ? "宿主会重新查询此发布，把资产下载到受保护暂存区，核对实际 SHA256 与有效签名（GitHub 未报告摘要），并请求它自己的确认。"
+            : "宿主会重新查询此发布，把资产下载到受保护暂存区，比对 GitHub 摘要与实际 SHA256/有效签名，并请求它自己的确认。";
         return true;
     }
 

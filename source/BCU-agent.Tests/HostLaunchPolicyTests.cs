@@ -21,7 +21,7 @@ public sealed class HostLaunchPolicyTests
         Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, null).Ready);
         Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, new SignatureEvidence("unsigned", null, "none")).Ready);
         Assert.IsFalse(HostLaunchPolicy.Inspect(true, false, new SignatureEvidence("valid", null, "no subject")).Ready);
-        StringAssert.Contains(HostLaunchPolicy.Inspect(false, false, null).Reason, "not installed");
+        StringAssert.Contains(HostLaunchPolicy.Inspect(false, false, null).Reason, "尚未安装");
     }
 
     [TestMethod]
