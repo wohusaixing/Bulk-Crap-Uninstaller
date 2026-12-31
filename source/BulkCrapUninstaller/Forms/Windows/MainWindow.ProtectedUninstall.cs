@@ -31,6 +31,7 @@ namespace BulkCrapUninstaller.Forms
         private ToolStripMenuItem _appUpdateMenuItem;
         private ToolStripMenuItem _installUpgradeMenuItem;
         private ToolStripMenuItem _hostCenterMenuItem;
+        private ToolStripMenuItem _gitHubSearchMenuItem;
 
         private void InitializeProtectedUninstallIntegration()
         {
@@ -84,6 +85,14 @@ namespace BulkCrapUninstaller.Forms
             };
             _hostCenterMenuItem.Click += (_, _) => OpenHostCenterDialog();
 
+            _gitHubSearchMenuItem = new ToolStripMenuItem("GitHub 仓库搜索（Octokit，只读）…")
+            {
+                Name = "gitHubSearchMenuItem",
+                AutoToolTip = false,
+                ToolTipText = "使用 Octokit.NET 只读搜索 GitHub 仓库元数据；不下载、不安装、不自动升级。"
+            };
+            _gitHubSearchMenuItem.Click += (_, _) => OpenGitHubSearchDialog();
+
             _protectedToolsMenu = new ToolStripMenuItem(ProtectedUninstallCopy.TopLevelMenuText)
             {
                 Name = "protectedToolsMenu"
@@ -94,6 +103,7 @@ namespace BulkCrapUninstaller.Forms
                 _appUpdateMenuItem,
                 _installUpgradeMenuItem,
                 _hostCenterMenuItem,
+                _gitHubSearchMenuItem,
                 _protectedSelectionStatusMenuItem,
                 new ToolStripSeparator(),
                 _protectedHostStatusMenuItem,
@@ -190,6 +200,13 @@ namespace BulkCrapUninstaller.Forms
         private void OpenInstallUpgradeDialog()
         {
             using var dialog = new InstallUpgradeDialog();
+            dialog.ShowDialog(this);
+            RefreshProtectedUninstallMenuState();
+        }
+
+        private void OpenGitHubSearchDialog()
+        {
+            using var dialog = new GitHubSearchDialog();
             dialog.ShowDialog(this);
             RefreshProtectedUninstallMenuState();
         }

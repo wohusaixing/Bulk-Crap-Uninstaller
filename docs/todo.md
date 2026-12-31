@@ -29,6 +29,10 @@
 > - GitHub：Shared 新增 `GitHubOctokit.cs`，使用官方开源 SDK **Octokit.NET 14.0.0** 作为生产只读最新 Release 查询与仓库搜索；保留网关测试，默认构造使用 Octokit；原手写 raw HTTP 只为旧注入测试和 exact-tag 升级（digest）暂留。实际只读用 Octokit 查询了 `octokit/octokit.net` 最新发布与仓库搜索成功；未安装/升级。
 > - 全套 **242 项通过**（原 208 + UniGetUI 27 + Octokit 7）。
 
+> 进度（2026-12-31，**原版 GitHub 搜索界面 + 自签名开发安装包**）：
+> - 原版“安全工具”新增 **GitHub 仓库搜索（Octokit，只读）…**（`GitHubSearchDialog` + `GitHubSearchUiSupport`）：关键词/10·20·30 条上限、只读异步搜索、ListView 结果与完整详情（仓库/描述/规范 URL/语言/Stars/最近更新）、仅对校验通过的 `https://github.com/<owner>/<repo>` 启用打开/复制；空/控制字符/超长查询不发请求，关闭取消迟到结果，200% DPI 整行布局通过。父代理实际从原版菜单打开并输入 `obsidian`，真实 Octokit 返回 10/约 113574 条匹配；选中第一项显示完整描述、URL、Stars、更新时间和启用的打开/复制按钮；截图 `artifacts/ui-review/original-github-search-live.png`、`original-github-search-selected.png`。真实浏览器打开/写系统剪贴板未执行（仅注入委托测试）。全套 **268 通过，0 失败，0 跳过**。
+> - 方案 A 自签名开发版一体安装包已生成：`packaging/build-dev-installer.ps1`、`dev-install.ps1`、`dev-uninstall.ps1`、`DEV_INSTALLER.md`；产物 `artifacts/installer/BCU-Agent-Dev`（385.0 MB，758 文件）与 `BCU-Agent-Dev.zip`（151,076,461 bytes，SHA256 `6eb480f1d0986d95643801e4f0df48771cfe8ffafe1ac7a9105b5ee4fbdd5899`）。安装器自动部署用户可写的原版+内置 UniGetUI 到 `%LOCALAPPDATA%\Programs\BCU Agent\app`、自包含 x64 宿主与受保护卸载脚本到 `%ProgramFiles%\BCU Agent\host`/`uninstall.ps1`、数据/审计到 `%ProgramData%\BCU Agent`；创建本机自签测试证书并加入 Root/TrustedPublisher、签名宿主+主程序、严格 ACL/owner、快捷方式和 HKLM 卸载项；失败回滚、升级旧宿主备份；卸载默认保留审计/隔离备份且只移除 marker 记录的测试证书。父代理独立复核清单 754 条全部 SHA256 匹配、host 与发布 528/528 文件相对路径和哈希一致、无嵌套重复、ZIP 758 条目与目录一致、sidecar 匹配、打包 exe/dll 与最新构建一致；PS7/PS5.1 AST 0 错误；Windows PowerShell 5.1 非管理员实际运行 install/uninstall 均立即中文提示并 exit 1，无系统改动。**未运行管理员安装/卸载**，真实 UAC、证书信任、signtool/WinVerifyTrust、icacls/ACL、宿主启动、快捷方式与“应用和功能”路径仍需一次性 VM/授权测试机实测；正式分发仍需替换为 SignPath/Certum 等受信任证书。
+
 ## P0 已交付的基础（仅作背景）
 
 - [x] 只读盘点、搜索、证据、预览 CLI/MCP（DSH 9 工具）。
@@ -133,7 +137,7 @@
 ## P5 下一阶段（用户暂缓）
 
 - [ ] 延迟清理：重启后安全重建/固定上下文、重装/变化拒绝、完整性状态设计；不存可写候选清单当删除授权。
-- [ ] 打包部署：正式签名安装包/宿主部署/自动更新；当前仅自包含 GUI 便携包。
+- [ ] 打包部署：方案 A 自签名开发版一体安装包（原版主界面 + 自包含宿主 + UniGetUI + 受保护卸载脚本）已生成并只读验收；**未实际安装/UAC 验收**。下一步在一次性 VM/授权测试机真实安装→启动原版确认宿主就绪→签名/ACL/卸载验证→再替换正式受信任证书与自动更新。
 
 ## 每轮检查问题（必须回答）
 
