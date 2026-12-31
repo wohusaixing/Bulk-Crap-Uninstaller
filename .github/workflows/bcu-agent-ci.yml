@@ -63,6 +63,21 @@ jobs:
             if ($code -ne 0) { exit $code }
           }
 
+      - name: Raise Windows desktop resolution for WinForms tests
+        shell: powershell
+        run: |
+          if (-not (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue)) {
+            throw 'Set-DisplayResolution is unavailable on this runner; cannot verify desktop-sized WinForms layout.'
+          }
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Seconds 2
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Output ("desktop={0}x{1}" -f $bounds.Width, $bounds.Height)
+          if ($bounds.Width -lt 1920 -or $bounds.Height -lt 1080) {
+            throw ("Desktop resolution too small for UI layout tests: {0}x{1}" -f $bounds.Width, $bounds.Height)
+          }
+
       - name: Run full test suite
         shell: pwsh
         run: |
