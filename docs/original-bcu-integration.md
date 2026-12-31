@@ -256,3 +256,17 @@
 - 独立执行全套 MSTest：178 通过、0 失败、0 跳过。新增测试使用 fake starter/inspect，不调用真实 `Process.Start`/`InspectProduction` 生产路径，未实例化实际原版窗口。
 - 原版仍是 `requireAdministrator`：非提权启动挂在 UAC，未取得真实主窗口截图/菜单点击验收；不能宣称原版已可用于真实软件变更。
 - 本阶段只证明：共享严格启动策略已供原版接入、原版可以编译、新受保护卸载路径的策略/取消/拒绝/不重试逻辑有测试。旧卸载/清理/注册表写入仍在，原版降权与安全模式门控是下一步要解决的核心问题。
+
+## 11. 安全模式 + 降权 + 卸载改接验收更新
+
+- 原版项目自有 `source/BulkCrapUninstaller/app.manifest` 为 `asInvoker`；共享 `source/app.manifest` 与 `source/BCU-agent.Host/host.manifest` 仍 `requireAdministrator`。
+- 父代理在非提权状态实际启动 `BCUninstaller.exe`，无 `consent.exe`/UAC，窗口标题 `Bulk Crap Uninstaller v6.3 便携 x64`，原版中文界面正常加载，状态栏显示“安全模式：已开启（旧版直接写入已禁用）”。（首次运行的欢迎向导/资讯弹窗属于原版原有行为，只做关闭，不涉及软件变更。）
+- `OriginalBcuSafetyMode` 强制开启且无 UI/设置/环境关闭开关；`AppUninstaller` 的旧直接写入方法全部在入口 fail-closed，MainWindow 旧写 handler 也有守卫，`/startupmanager`、`/sm` 入口被拒绝。
+- 父代理在运行中的原版里只读选中 `Obsidian` 并使用 UI Automation 实读：
+  - 基本操作：“卸载”“静默卸载”启用（均只提交受保护宿主）；“修改”禁用。
+  - 高级操作：“手动卸载”、重命名、禁用自启动、删除注册表键、Regedit 打开键、取得所有权禁用；“创建备份”只读导出保留；“使用MsiExec卸载”仅“卸载(/X)”启用并改接受保护流程，“安装或配置(/I)”“静默卸载(/X /qb)”禁用。
+  - 文件：普通数据导出启用；`.bat`、`.ps1` 可执行卸载脚本导出禁用。
+  - 工具：启动项管理器、Program Files 清理、TargetWindow、从目录卸载、疑难解答、磁盘清理、.NET 3.5、还原点、应用和功能、系统还原禁用；设置可用。
+  - 帮助：卸载 BCU 自己禁用；帮助/向导/更新/反馈/重置设置/关于保留；调试项隐藏。
+- 实际截图见忽略目录 `artifacts/ui-review/original-independent-main-final.png` 与 `original-independent-safety-menu.png`。
+- 全套测试 **187 通过**。安全模式为强制开启，暂时没有旧版兼容模式出口；旧直接写源码尚未删除而是多层门控阻断。下一步需把安装、升级、清理确认、结果/审计/恢复等真正的安全能力作为原版内菜单或对话框接入；当前未部署宿主，受保护路径仍禁用，不能声称真机可变更。

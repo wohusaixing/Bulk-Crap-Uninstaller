@@ -2,6 +2,9 @@
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
 		<AssemblyName>BCUninstaller</AssemblyName>
+		<!-- The original shell is ordinary-privilege. The shared source/app.manifest remains for
+		     upstream tools; this project uses its own asInvoker manifest. -->
+		<ApplicationManifest>app.manifest</ApplicationManifest>
 		
 		<Product>Bulk Crap Uninstaller</Product>
 		<AssemblyTitle>Remove large amounts of unwanted applications quickly</AssemblyTitle>

@@ -34,10 +34,10 @@
 | --- | --- | --- |
 | `BCU-agent.Shared` | 共享只读/领域核心：`AgentRuntime`、盘点、`AppRecord`/身份、Winget 只读定位/服务、安装包检查/下载策略、计划模型/生成、审计/基础设施、`CleanupCandidatePolicy` | 已抽出；依赖 `UninstallTools`，不引用 WinForms 入口或 CLI/MCP |
 | `BCU-agent` | 薄入口：CLI + stdio MCP（`Program`、`CliFrontend`、`McpServer`、参数解析） | 只依赖 Shared；DSH 只读工具 |
-| `BulkCrapUninstaller`（原版） | **目标人类主界面**；保留原版主窗口/列表/筛选/主题/交互 | Phase 1 增量：主菜单“安全工具”→“受保护卸载所选软件…”和右键“受保护卸载（安全模式）…”，把原版单选条目经共享 `AppIdentity` 映射为宿主严格 `uninstall --app-id` 意图，角色仅提交。已编译，178 项总测试通过；原版仍是 `requireAdministrator`，旧直接卸载/清理入口尚未迁移，实际主窗未通过 UAC 冒烟。迁移清单见 `docs/original-bcu-integration.md` |
+| `BulkCrapUninstaller`（原版） | **目标人类主界面**；保留原版主窗口/列表/筛选/主题/交互 | 已降权为 `asInvoker`，在普通权限下可正常启动扫描（无 UAC）；共享宿主策略移入 Shared；新增“安全工具→受保护卸载所选软件…”及右键安全入口，原版普通/静默/右键/双击/MSI 普通卸载统一改接受保护宿主。`OriginalBcuSafetyMode` 强制开启：旧直接清理、注册表写入、禁自启、开机管理器（含 `/startupmanager`）、TargetWindow、从目录卸载、脚本导出等 UI/handler/核心多层 fail-closed；旧源码保留但不可达。状态栏/安全菜单显示安全模式；实际菜单状态已 UIA 核对，全套 187 项通过。原版内安装/升级/清理/结果/审计/恢复尚待迁入；宿主未部署，真实受保护动作未验收 |
 | `BCU-agent.Gui` | 过渡原型（冻结，不再作为最终外壳/不继续扩展） | 四个主中文页签的普通权限工作台，保留历史验证；其 `HostLaunchPolicy` 已移入 Shared 供原版复用。方向已改为融入原版 BCU |
 | `BCU-agent.Host` | 唯一受保护变更者，独立 UAC 进程 | 实验生产入口已接线：MSI/Inno/NSIS/InstallShield/Unknown 直接 EXE、SdbInst、受限 WindowsFeature、受限 StoreApp/MSIX、Winget 安装/卸载/显式升级、签名文件安装、GitHub 显式升级；确认窗体、审计/锁、同会话残留候选审阅与文件/受限目录/注册表隔离恢复；清理硬保护/ADS 拒绝。未真实部署/UAC 验收，未接入 MCP |
-| `BCU-agent.Tests` | MSTest | 最新 178 通过；覆盖真实只读 MCP 子进程、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、GUI 文案/启动意图/布局、原版受保护卸载选择/启动策略；执行路径全 fake gateway/launcher/scanner/approval，不是 UAC/VM 验收 |
+| `BCU-agent.Tests` | MSTest | 最新 187 通过；覆盖真实只读 MCP 子进程、盘点、Winget/清理/隔离/恢复、扩展卸载机制、GitHub/Scoop 检查与显式升级、GUI 文案/启动意图/布局、原版受保护卸载选择/启动策略、强制安全模式/降权清单/卸载改接/旧入口门控；执行路径全 fake gateway/launcher/scanner/approval，不是 UAC/VM 验收 |
 
 明确已消除的依赖：`BCU-agent.Host.csproj` 与 `BCU-agent.Gui.csproj` 现在只引用 `BCU-agent.Shared`，不再引用 `BCU-agent` 可执行项目。`BCU-agent` 只剩入口适配。`AgentRuntime.cs` 位于 Shared，是共享只读服务组合根。
 

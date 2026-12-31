@@ -3,6 +3,7 @@
     Apache License Version 2.0
 */
 
+using BCU_agent.Shared;
 using BrightIdeasSoftware;
 using BulkCrapUninstaller.Functions;
 using BulkCrapUninstaller.Functions.ApplicationList;
@@ -215,6 +216,8 @@ namespace BulkCrapUninstaller.Forms
 
             // Additive security entry points; the original upstream uninstall/cleanup paths are not changed here.
             InitializeProtectedUninstallIntegration();
+            // Mandatory safety mode: lock legacy direct-write UI and reroute normal uninstall buttons.
+            InitializeSafeModeIntegration();
         }
 
         protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -532,6 +535,11 @@ namespace BulkCrapUninstaller.Forms
 
         private void advancedOperationsToolStripMenuItem_DropDownOpening(object sender, EventArgs e)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                ApplySafeModeLockdown();
+                return;
+            }
             var selectionCount = _listView.SelectedUninstallerCount;
             openKeyInRegeditToolStripMenuItem.Enabled = selectionCount == 1;
             deleteToolStripMenuItem.Enabled = selectionCount > 0;
@@ -560,6 +568,12 @@ namespace BulkCrapUninstaller.Forms
 
         private static void TakeOwnership(string directoryPath)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                MessageBox.Show(OriginalBcuSafetyMode.GetBlockedMessage(OriginalBcuSafetyMode.LegacyTakeOwnershipKey),
+                    OriginalBcuSafetyMode.BlockedTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             PremadeDialogs.StartProcessSafely("cmd.exe", $"/c takeown /f \"{directoryPath}\" && icacls \"{directoryPath}\" /grant administrators:F && pause");
         }
 
@@ -577,6 +591,7 @@ namespace BulkCrapUninstaller.Forms
             propertiesToolStripMenuItem.Enabled = selectionCount > 0;
             modifyToolStripMenuItem.Enabled = selectionCount == 1 &&
                 !string.IsNullOrEmpty(_listView.SelectedUninstallers.FirstOrDefault()?.ModifyPath);
+            if (OriginalBcuSafetyMode.IsEnabled) ApplySafeModeLockdown();
         }
 
         private void BindControlsToSettings()
@@ -675,6 +690,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void cleanUpProgramFilesToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyProgramFilesCleanupKey)) return;
             _appUninstaller.SearchForAndRemoveProgramFilesJunk(_listView.AllUninstallers);
         }
 
@@ -730,6 +746,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void DeleteRegistryEntries(object sender, EventArgs eventArgs)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyRegistryDeleteKey)) return;
             if (_listView.SelectedUninstallerCount == 0)
                 return;
 
@@ -792,6 +809,7 @@ namespace BulkCrapUninstaller.Forms
 
             exportStoreAppsToPowerShellRemoveScriptToolStripMenuItem.Enabled =
                 _listView.SelectedUninstallers.Any(x => x.UninstallerKind == UninstallerType.StoreApp);
+            if (OriginalBcuSafetyMode.IsEnabled) ApplySafeModeLockdown();
         }
 
         private void HandleListViewMenuKeystroke(object sender, KeyEventArgs e)
@@ -810,6 +828,7 @@ namespace BulkCrapUninstaller.Forms
         {
             //uninstallBCUninstallToolstripMenuItem.Visible = Program.IsInstalled;
             uninstallBCUninstallToolstripMenuItem.Enabled = Program.IsInstalled;
+            if (OriginalBcuSafetyMode.IsEnabled) ApplySafeModeLockdown();
         }
 
         private void MainWindow_FormClosed(object sender, FormClosedEventArgs e)
@@ -883,17 +902,21 @@ namespace BulkCrapUninstaller.Forms
 
         private void msiInstallContextMenuStripItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyMsiModifyKey)) return;
             _appUninstaller.UninstallUsingMsi(MsiUninstallModes.InstallModify, _listView.SelectedUninstallers);
         }
 
         private void msiQuietUninstallContextMenuStripItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyMsiQuietUninstallKey)) return;
             _appUninstaller.UninstallUsingMsi(MsiUninstallModes.QuietUninstall, _listView.SelectedUninstallers);
         }
 
         private void msiUninstallContextMenuStripItem_Click(object sender, EventArgs e)
         {
-            _appUninstaller.UninstallUsingMsi(MsiUninstallModes.Uninstall, _listView.SelectedUninstallers);
+            // Safety mode: MSI direct uninstall is rerouted to the same protected single-target flow.
+            // The old /X command is never called by this handler.
+            RequestProtectedUninstall();
         }
 
         private void OnFirstApplicationStart()
@@ -913,6 +936,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void OpenDebugWindow(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyDebugToolsKey)) return;
             if (_debugWindow == null || _debugWindow.IsDisposed)
             {
                 _debugWindow = new DebugWindow(this, _listView, _appUninstaller);
@@ -923,6 +947,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void OpenInRegedit(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyOpenRegeditKey)) return;
             var targetEntry = _listView.SelectedUninstallers.FirstOrDefault(x => x.RegKeyStillExists());
             if (targetEntry != null)
             {
@@ -979,6 +1004,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void openProgramsAndFeaturesToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             try
             {
                 WindowsTools.OpenControlPanelApplet(ControlPanelCanonicalNames.ProgramsAndFeatures);
@@ -1050,6 +1076,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void RenameEntries(object sender, EventArgs eventArgs)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyRegistryRenameKey)) return;
             var selectedUninstallers = _listView.SelectedUninstallers.ToList();
             if (selectedUninstallers.Count != 1)
             {
@@ -1096,6 +1123,9 @@ namespace BulkCrapUninstaller.Forms
 
         private void RunAdvancedUninstall(object sender, EventArgs e)
         {
+            // Despite its name, the upstream handler only opens the legacy direct cleanup flow.
+            // It never runs the uninstaller; in safety mode it must not run Delete() either.
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyCleanupKey)) return;
             var items = _listView.SelectedUninstallers.ToArray();
             var protectedItems = items.Where(x => x.IsProtected).ToArray();
 
@@ -1119,36 +1149,17 @@ namespace BulkCrapUninstaller.Forms
 
         private void RunLoudUninstall(object x, EventArgs y)
         {
-            _appUninstaller.RunUninstall(_listView.SelectedUninstallers, _listView.AllUninstallers, false);
+            // Safety mode: toolbar, menu, context, hotkey and double-click normal uninstall all
+            // enter the protected single-target host flow instead of AppUninstaller.RunUninstall.
+            RequestProtectedUninstall();
         }
 
         private void RunQuietUninstall(object x, EventArgs y)
         {
-            _appUninstaller.RunUninstall(_listView.SelectedUninstallers, _listView.AllUninstallers, true);
-
-            /*var nonQuiet =
-                _listView.SelectedUninstallers.Where(o => !o.QuietUninstallPossible)
-                    .Select(p => p.DisplayName)
-                    .ToArray();
-
-            if (!nonQuiet.Any())
-                _uninstaller.RunUninstall(_listView.SelectedUninstallers, _listView.AllUninstallers, true);
-            else
-            {
-                switch (MessageBoxes.QuietUninstallersNotAvailableQuestion(nonQuiet))
-                {
-                    case MessageBoxes.PressedButton.Yes:
-                        _uninstaller.RunUninstall(_listView.SelectedUninstallers,
-                            _listView.AllUninstallers, true);
-                        break;
-                    case MessageBoxes.PressedButton.No:
-                        _uninstaller.RunUninstall(_listView.SelectedUninstallers.Where(p => p.QuietUninstallPossible),
-                            _listView.AllUninstallers, true);
-                        break;
-                    default:
-                        return;
-                }
-            }*/
+            // Safety mode intentionally changes the legacy quiet semantics: the request goes to
+            // the protected host (which owns confirmation and execution). No quiet flag or old
+            // UninstallString/QuietUninstallString is forwarded, and the old direct path is gone.
+            RequestProtectedUninstall();
         }
 
         private void searchToolStripMenuItem_Click(object sender, EventArgs e)
@@ -1214,6 +1225,11 @@ namespace BulkCrapUninstaller.Forms
 
         private void toolsToolStripMenuItem_DropDownOpening(object sender, EventArgs e)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                ApplySafeModeLockdown();
+                return;
+            }
             viewWindowsFeaturesToolStripMenuItem.Enabled = DismTools.DismIsAvailable;
             tryToInstallNETV35ToolStripMenuItem.Enabled = DismTools.DismIsAvailable && !WindowsTools.CheckNetFramework35Installed();
             createRestorePointToolStripMenuItem.Enabled = SysRestore.SysRestoreAvailable();
@@ -1231,6 +1247,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void uninstallBCUninstallToolstripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySelfUninstallKey)) return;
             _appUninstaller.AskToSelfUninstall();
         }
 
@@ -1387,6 +1404,7 @@ namespace BulkCrapUninstaller.Forms
             openInExplorerContextMenuStripItem.Enabled = installLocationOpenInExplorerContextMenuStripItem.Enabled ||
                                                          uninstallerLocationOpenInExplorerContextMenuStripItem.Enabled ||
                                                          sourceLocationOpenInExplorerContextMenuStripItem.Enabled;
+            if (OriginalBcuSafetyMode.IsEnabled) ApplySafeModeLockdown();
         }
 
         private void UsageTrackerSendData()
@@ -1514,6 +1532,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void openStartupManagerToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyStartupManagerKey)) return;
             var results = StartupManagerWindow.ShowManagerDialog(this);
             toolStripLabelStatus.Text = Localisable.MainWindow_Statusbar_RefreshingStartup;
 
@@ -1531,6 +1550,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void disableAutostartToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyDisableAutostartKey)) return;
             foreach (var uninstaller in _listView.SelectedUninstallers)
             {
                 if (uninstaller.StartupEntries == null)
@@ -1559,6 +1579,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void OpenTargetWindow(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyTargetWindowKey)) return;
             var results = TargetWindow.ShowDialog(this, SetVisible);
 
             if (results == null) return;
@@ -1603,11 +1624,13 @@ namespace BulkCrapUninstaller.Forms
 
         private void uninstallFromDirectoryToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyUninstallFromDirectoryKey)) return;
             _appUninstaller.UninstallFromDirectory(_listView.AllUninstallers);
         }
 
         private void openSystemRestoreToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             try
             {
                 WindowsTools.OpenControlPanelApplet(ControlPanelCanonicalNames.Recovery);
@@ -1620,6 +1643,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void runToolStripMenuItem_DropDownItemClicked(object sender, ToolStripItemClickedEventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyRunMenuKey)) return;
             PremadeDialogs.StartProcessSafely(e.ClickedItem.Text);
         }
 
@@ -1678,6 +1702,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void modifyToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyModifyKey)) return;
             _appUninstaller.Modify(_listView.SelectedUninstallers);
         }
 
@@ -1717,16 +1742,19 @@ namespace BulkCrapUninstaller.Forms
 
         private void tryToInstallNETV35ToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             PremadeDialogs.StartProcessSafely(DismTools.DismFullPath, "/Online /Enable-Feature /FeatureName:NetFx3 /All");
         }
 
         private void startDiskCleanupToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             PremadeDialogs.StartProcessSafely("cleanmgr.exe");
         }
 
         private void exportStoreAppsToPowerShellRemoveScriptToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyPowerShellExportKey)) return;
             using (var d = new SaveFileDialog())
             {
                 d.OverwritePrompt = true;
@@ -1748,6 +1776,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void exportToABatchUninstallScriptToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacyBatchExportKey)) return;
             using (var d = new SaveFileDialog())
             {
                 d.OverwritePrompt = true;
@@ -1780,6 +1809,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void troubleshootUninstallProblemsToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             var toolPath = Path.Combine(Program.AssemblyLocation.FullName,
                 @"Resources\MicrosoftProgram_Install_and_Uninstall.meta.diagcab");
             PremadeDialogs.StartProcessSafely(toolPath);
@@ -1888,6 +1918,7 @@ namespace BulkCrapUninstaller.Forms
 
         private void createRestorePointToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (BlockLegacyAction(OriginalBcuSafetyMode.LegacySystemToolsKey)) return;
             LockApplication(true);
             try
             {

@@ -334,6 +334,34 @@ public sealed class ProtectedUninstallIntegrationTests
         Assert.IsFalse(longNameState.SelectionStatusText.Contains(new string('名', 80), StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public void Eligibility_AndSubmit_RejectOriginalTweakScriptEntriesWithoutStartingHost()
+    {
+        var tweak = ValidEntry("Disable telemetry tweak");
+        tweak.RatingId = "Tweak-DisableTelemetry";
+        Assert.IsTrue(tweak.IsScriptTweak, "Fixture must be recognized by upstream as a Tweak script.");
+
+        var evaluated = ProtectedUninstallSelection.Evaluate(new[] { tweak });
+        Assert.IsFalse(evaluated.Eligible);
+        Assert.IsNull(evaluated.Intent);
+        Assert.AreEqual(ProtectedUninstallSelection.TweakEntryReason, evaluated.Reason);
+        StringAssert.Contains(evaluated.Reason, "IsScriptTweak");
+        StringAssert.Contains(evaluated.Reason, "旧版脚本执行已禁用");
+
+        var inspectCalls = 0;
+        var starterCalls = 0;
+        var result = ProtectedUninstallLauncher.Submit(
+            new[] { tweak },
+            () => { inspectCalls++; return ReadyHost(); },
+            _ => { starterCalls++; return true; });
+        Assert.AreEqual(ProtectedUninstallSubmitStatus.SelectionRejected, result.Status);
+        Assert.IsFalse(result.Submitted);
+        Assert.IsNull(result.Intent);
+        Assert.AreEqual(0, inspectCalls);
+        Assert.AreEqual(0, starterCalls);
+        StringAssert.Contains(result.Message, "旧版脚本执行已禁用");
+    }
+
     private static HostReadiness ReadyHost() =>
         new(true, "受保护宿主已位于管理员保护路径，且 Authenticode 签名证据有效。", "CN=Protected Host Publisher");
 

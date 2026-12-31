@@ -27,6 +27,7 @@ public static class ProtectedUninstallSelection
     public const string ProtectedEntryReason = "所选软件受保护（IsProtected），不能通过受保护卸载入口移除。";
     public const string SystemComponentReason = "所选软件是系统组件（SystemComponent），不能通过受保护卸载入口移除。";
     public const string UpdateEntryReason = "所选软件是更新条目（IsUpdate），不能通过受保护卸载入口移除。";
+    public const string TweakEntryReason = "所选条目是原版系统调整脚本（IsScriptTweak），不属于受保护宿主的软件卸载范围，旧版脚本执行已禁用。";
     public const string NoUninstallerReason = "所选软件没有可用卸载程序（UninstallPossible=false），不能提交受保护卸载。";
     public const string EligibleReason = "所选软件符合受保护卸载条件；提交后仍由宿主重新核验并请求确认。";
 
@@ -47,6 +48,8 @@ public static class ProtectedUninstallSelection
             return Denied(SystemComponentReason);
         if (entry.IsUpdate)
             return Denied(UpdateEntryReason);
+        if (entry.IsScriptTweak)
+            return Denied(TweakEntryReason);
         if (!entry.IsValid)
             return Denied(InvalidEntryReason);
         if (!entry.UninstallPossible)

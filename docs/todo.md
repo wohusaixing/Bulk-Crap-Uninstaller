@@ -14,6 +14,8 @@
 
 > 进度（2026-12-31）：**Phase 1 已落地并构建**：共享 `HostLaunchPolicy`/`HostReadiness` 移到 `BCU-agent.Shared`；原版 `BulkCrapUninstaller` 主窗口顶部新增“安全工具→受保护卸载所选软件…”，列表右键新增“受保护卸载（安全模式）…”，宿主/选择状态只读展示。点击只从原版单选条目生成 `app-...` 身份并 runas 提交 `uninstall --app-id`，未就绪/多选/受保护/无效/UAC 取消均不启动、不回退旧卸载。独立复跑全套 **178 项通过**；原版 `BCUninstaller.exe` 已构建。**未验收**：原版清单仍 `requireAdministrator`，直接启动会请求 UAC，尚未看到实际主窗；旧卸载/清理/注册表写入入口仍在，原版还未安全化/降权。迁移评估见 `docs/original-bcu-integration.md`。
 
+> 进度（2026-12-31，**安全模式 + 降权 + 卸载改接**）：已完成并独立验收：`OriginalBcuSafetyMode` 强制开启、不可由设置/命令行/环境关闭；原版自有 `app.manifest` 为 `asInvoker`、共享清单和受保护宿主仍 `requireAdministrator`；父代理在非提权状态独立启动 `BCUninstaller.exe`，无 UAC/`consent.exe`，原版中文界面/列表/扫描正常，状态栏显示“安全模式：已开启（旧版直接写入已禁用）”。普通/静默/右键/双击/MSI 普通卸载统一调用 `RequestProtectedUninstall()` 只提交宿主严格意图，不再调用 `AppUninstaller.RunUninstall`/`UninstallUsingMsi`；静默入口改为统一受保护卸载，不再承诺静默。旧直接清理、注册表删除/改名、禁自启、开机启动管理器（含 `/startupmanager`）、TargetWindow、从目录卸载、外部命令、Regedit、`run`、取得所有权、`.bat/.ps1` 卸载脚本导出、旧系统工具与自卸载均在 UI/handler/核心层 fail-closed；旧源码暂保留但不可达。全套 **187 项通过**；实际展开基本操作/高级操作/MSI 子菜单/文件/工具/帮助并用 UIA 核对启用状态。原版内安装、升级、清理确认、结果/审计/恢复入口尚未迁入；宿主仍未部署，受保护动作未真机执行。
+
 ## P0 已交付的基础（仅作背景）
 
 - [x] 只读盘点、搜索、证据、预览 CLI/MCP（DSH 9 工具）。

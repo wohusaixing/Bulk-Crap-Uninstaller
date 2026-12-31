@@ -12,6 +12,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+using BCU_agent.Shared;
 using BulkCrapUninstaller.Forms;
 using Klocman;
 using Klocman.Extensions;
@@ -67,9 +68,16 @@ namespace BulkCrapUninstaller
                                      args.Contains("/sm", StringComparison.OrdinalIgnoreCase);
 
                     if (startupMgr)
-                        Application.Run(StartupManagerWindow.ShowManagerWindow());
+                    {
+                        // The standalone startup manager mutates startup entries, services, tasks and
+                        // registry directly. Mandatory safety mode closes this command-line bypass.
+                        MessageBox.Show(OriginalBcuSafetyMode.GetStartupManagerBlockedMessage(),
+                            OriginalBcuSafetyMode.BlockedTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                     else
+                    {
                         Application.Run(new MainWindow());
+                    }
                 }
                 finally
                 {

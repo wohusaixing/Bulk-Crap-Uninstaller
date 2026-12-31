@@ -142,6 +142,16 @@ namespace BulkCrapUninstaller.Forms
 
         private void ProtectedUninstallMenuItem_Click(object sender, EventArgs e)
         {
+            RequestProtectedUninstall();
+        }
+
+        /// <summary>
+        /// Shared single-target request used by the security menu, toolbar normal/quiet uninstall,
+        /// basic/context menus, hotkeys, double-click and the protected MSI-uninstall handler.
+        /// It never falls back to the upstream in-process uninstall implementation.
+        /// </summary>
+        private void RequestProtectedUninstall()
+        {
             ProtectedUninstallSubmitResult result;
             try
             {

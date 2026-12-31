@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using BCU_agent.Shared;
 using BulkCrapUninstaller.Forms;
 using BulkCrapUninstaller.Functions.Tools;
 using BulkCrapUninstaller.Properties;
@@ -30,6 +31,16 @@ namespace BulkCrapUninstaller.Functions
 {
     internal class AppUninstaller
     {
+        /// <summary>
+        /// Last line of defense for legacy direct writes. The original UI paths are disabled or
+        /// rerouted in MainWindow.SafeMode.cs; this guard also covers debug/indirect callers.
+        /// </summary>
+        private static void BlockLegacyWrite(string operationKey)
+        {
+            MessageBox.Show(OriginalBcuSafetyMode.GetBlockedMessage(operationKey), OriginalBcuSafetyMode.BlockedTitle,
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
         private readonly Action _initiateListRefresh;
         private readonly Action<bool> _lockApplication;
         private readonly Action<bool> _visibleCallback;
@@ -179,6 +190,12 @@ namespace BulkCrapUninstaller.Functions
         public void RunUninstall(IEnumerable<ApplicationUninstallerEntry> selectedUninstallers,
             IEnumerable<ApplicationUninstallerEntry> allUninstallers, bool quiet)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyUninstallKey);
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
             var listRefreshNeeded = false;
 
@@ -319,6 +336,12 @@ namespace BulkCrapUninstaller.Functions
         public void AdvancedUninstall(IEnumerable<ApplicationUninstallerEntry> selectedUninstallers,
             IEnumerable<ApplicationUninstallerEntry> allUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyCleanupKey);
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
             var listRefreshNeeded = false;
 
@@ -343,6 +366,12 @@ namespace BulkCrapUninstaller.Functions
         private bool SearchForAndRemoveJunk(IEnumerable<ApplicationUninstallerEntry> selectedUninstallers,
             IEnumerable<ApplicationUninstallerEntry> allUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyCleanupKey);
+                return false;
+            }
+
             var junk = new List<IJunkResult>();
             var error = LoadingDialog.ShowDialog(MessageBoxes.DefaultOwner, Localisable.LoadingDialogTitleLookingForJunk,
                 dialogInterface =>
@@ -391,6 +420,12 @@ namespace BulkCrapUninstaller.Functions
 
         private bool ShowJunkWindow(List<IJunkResult> junk)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyCleanupKey);
+                return false;
+            }
+
             if (!junk.Any(x => _settings.MessagesShowAllBadJunk || x.Confidence.GetRawConfidence() >= 0))
             {
                 MessageBoxes.NoJunkFoundInfo();
@@ -447,6 +482,12 @@ namespace BulkCrapUninstaller.Functions
 
         public void SearchForAndRemoveProgramFilesJunk(IEnumerable<ApplicationUninstallerEntry> allUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyProgramFilesCleanupKey);
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
 
             try
@@ -473,6 +514,17 @@ namespace BulkCrapUninstaller.Functions
         public void UninstallUsingMsi(MsiUninstallModes mode,
             IEnumerable<ApplicationUninstallerEntry> selectedUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(mode switch
+                {
+                    MsiUninstallModes.InstallModify => OriginalBcuSafetyMode.LegacyMsiModifyKey,
+                    MsiUninstallModes.QuietUninstall => OriginalBcuSafetyMode.LegacyMsiQuietUninstallKey,
+                    _ => OriginalBcuSafetyMode.LegacyMsiDirectUninstallKey
+                });
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
             var listRefreshNeeded = false;
 
@@ -526,6 +578,12 @@ namespace BulkCrapUninstaller.Functions
 
         public void UninstallFromDirectory(IEnumerable<ApplicationUninstallerEntry> allUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyUninstallFromDirectoryKey);
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
             var listRefreshNeeded = false;
 
@@ -602,6 +660,12 @@ namespace BulkCrapUninstaller.Functions
         /// </summary>
         internal void AskToSelfUninstall()
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacySelfUninstallKey);
+                return;
+            }
+
             if (MessageBoxes.SelfUninstallQuestion())
             {
                 if (!TryGetUninstallLock()) return;
@@ -640,6 +704,13 @@ namespace BulkCrapUninstaller.Functions
 
         private static void RunExternalCommands(string commands, LoadingDialogInterface controller)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                MessageBox.Show(OriginalBcuSafetyMode.GetBlockedMessage(OriginalBcuSafetyMode.LegacyExternalCommandsKey),
+                    OriginalBcuSafetyMode.BlockedTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             var lines = commands.SplitNewlines(StringSplitOptions.RemoveEmptyEntries);
             controller.SetMaximum(lines.Length);
 
@@ -732,6 +803,12 @@ namespace BulkCrapUninstaller.Functions
 
         public void Modify(IEnumerable<ApplicationUninstallerEntry> selectedUninstallers)
         {
+            if (OriginalBcuSafetyMode.IsEnabled)
+            {
+                BlockLegacyWrite(OriginalBcuSafetyMode.LegacyModifyKey);
+                return;
+            }
+
             if (!TryGetUninstallLock()) return;
             var listRefreshNeeded = false;
 
