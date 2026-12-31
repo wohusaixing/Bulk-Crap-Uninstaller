@@ -281,12 +281,13 @@ public sealed class OriginalInstallUpgradeUiTests
             form.CreateControl();
             LayoutEverything(form);
 
-            StringAssert.Contains(form.Text, "安装与 Winget");
+            StringAssert.Contains(form.Text, "安装与升级");
             Assert.IsTrue(HasChinese(form.Text));
             var tabs = Field<TabControl>(form, "_tabs");
-            Assert.AreEqual(2, tabs.TabPages.Count);
-            Assert.IsTrue(HasChinese(tabs.TabPages[0].Text) && tabs.TabPages[0].Text.Contains("已验证安装包"));
-            Assert.IsTrue(HasChinese(tabs.TabPages[1].Text) && tabs.TabPages[1].Text.Contains("Winget"));
+            Assert.AreEqual(3, tabs.TabPages.Count);
+            Assert.IsTrue(HasChinese(tabs.TabPages[0].Text) && tabs.TabPages[0].Text.Contains("UniGetUI"));
+            Assert.IsTrue(HasChinese(tabs.TabPages[1].Text) && tabs.TabPages[1].Text.Contains("已验证安装包"));
+            Assert.IsTrue(HasChinese(tabs.TabPages[2].Text) && tabs.TabPages[2].Text.Contains("Winget"));
 
             var inspectButton = Field<Button>(form, "_inspectInstaller");
             var refreshSources = Field<Button>(form, "_refreshWingetSources");

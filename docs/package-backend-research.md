@@ -107,3 +107,27 @@ CLI 文档（2026 CLI redesign）公开了：
 3. 设计随 BCU 的 UniGetUI 生命周期、许可声明、缺失包管理器的提示与安全边界；
 4. 做 Plan A 的一体安装/卸载脚本或安装器（开发环境先自签，正式签名可替换）；
 5. 在一次性 VM 做真实安装/升级/卸载验收，之后再考虑是否还需要保留自定义 Winget/Scoop 代码。
+
+## 7. GitHub 软件搜索与发布查询：改用 Octokit.net
+
+用户进一步明确：GitHub 软件搜索/发布查询也不要自己从头写网络访问、分页、限流和资产解析，优先用成熟开源项目。
+
+### 7.1 选型
+
+- **官方 .NET SDK：[Octokit.net](https://github.com/octokit/octokit.net)**（MIT，GitHub 官方维护）。提供 `GitHubClient`、仓库 Search、`Repository.Release`（获取 release、按 tag、资产列表）等类型化 API；文档：[Working with Releases](https://octokitnet.readthedocs.io/en/latest/releases/)。
+- **可选辅助：GitHub CLI（`gh`）** 的 `gh search` / `gh release view --json ...` 可直接输出结构化 JSON，适合本机已登录/已安装 `gh` 的场景；但它是外部 CLI 且依赖用户登录状态，因此不作为普通用户的唯一依赖。
+- **Velopack 等更新框架**（如集成）解决的是“应用自身如何自动更新”，不能查询任意已安装软件的 GitHub 发布，因此不替代 Octokit；只有需要给 BCU 自身做自动更新时再评估。
+
+### 7.2 接入原则
+
+1. **更新来源优先级**：Winget/Scoop/Chocolatey 等已经能管理的包，更新信息来自 UniGetUI/官方包管理器；不要再用 GitHub 搜索去猜。GitHub 只处理明确映射到 `owner/repo` 的条目（应用元数据明确给出的仓库根；不根据名称/发布者猜）。
+2. **替换自写 REST 客户端**：新建的查询走 Octokit.net 的类型化客户端（仓库搜索、releases/latest 或按 tag、assets 列表/image/download URL/digest 若模型暴露）；逐步淘汰 `GitHubUpdateService` 中手写 `HttpClient`、分页/错误/限流解析。现有已通过测试的版本比较/映射策略可保留为纯逻辑，不重复造 GitHub SDK。
+3. **认证与限流**：支持可选 GitHub token（Octokit `GitHubClient` 的 credentials）提高速率限制；未登录时如实显示公共 API 限流/不可用，不伪装成功。不要写死 token，也不把 token 放日志/结果文件。仓库搜索和发布检查结果可短时缓存，避免每次打开都打网络。
+4. **下载/升级**：GitHub 资产下载、哈希/Authenticode 校验、暂存和执行仍由原定的安全路径负责（宿主或受控流程）；Octokit 只用于查询/获取受信任的发布元数据和资产 URL。如果 UniGetUI 已支持某应用安装/升级，优先用它的官方后端。
+5. **验收**：用 Octokit 的 fake/接口或注入 HTTP 验证仓库搜索、release、asset、rate-limit/网络错误；不真实安装或升级软件。若迁移期间旧 `GitHubUpdateService` 仍被现有对话框使用，先新增 Octokit 适配层替换查询，再删除旧客户端，避免长期两套。
+
+## 8. 本轮实施状态（2026-12-31）
+
+- Shared 已新增 `UniGetUiService.cs`（固定 allowlist 参数、JSON 读取、安装/按管理器升级后回读核验）和 `UniGetUiSessionManager.cs`（自动启动/复用/仅结束自有 headless 进程）；原版“安装与升级…”默认页已切到 UniGetUI 聚合后端，保留旧两页。父代理实际打开原版对话框，看到“UniGetUI 2027.1.0 已就绪（已启动内置 headless 会话）”与真实 `manager list`；关闭后自启进程退出。尚未真实执行 install/update，未部署完整安装包。
+- 新增 `packaging/fetch-unigetui.ps1`：固定官方 UniGetUI `v2027.1.0`，SHA256 校验（`c5cba7e3435b7204f54b36b6a2149b14e6a4297d37eb0fab4f8081d908b30b5c`），解压到开发输出临时目录并附带 MIT LICENSE/THIRD-PARTY-NOTICES；正式一体安装器仍在后续。
+- Shared 已新增 `GitHubOctokit.cs`；`GitHubUpdateService` 生产默认最新 Release 查询改用 Octokit.NET 14.0.0，仓库搜索服务带输入校验/超时/中文限流错误/5 分钟缓存；旧手写 raw HTTP 仍保留给注入测试与 exact-tag 升级 digest，后续完成迁移后删除。已用 Octokit 真实只读查询 `octokit/octokit.net` 最新发布与搜索成功。

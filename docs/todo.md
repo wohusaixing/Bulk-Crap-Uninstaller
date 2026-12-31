@@ -22,6 +22,13 @@
 > - **结果、审计与恢复…**：`HostCenterDialog`，显示宿主状态/结果投影/历史、只读审计与备份显示副本，经严格宿主命令导出审计/列出备份/恢复所选可恢复备份；UAC 取消不重试，旧结果不当作新请求完成。
 > 三个对话框均为原版主窗口 owned 原生对话框，中文、200% DPI 已按整行修复并**实际从原版菜单打开截图验收**（更新、安装/Winget 两页、宿主结果）。原版截图位于忽略目录 `artifacts/ui-review/original-final-*.png`。仍未完成/无真实验收：宿主未部署，受保护动作均禁用尚未真实 UAC/安装/卸载/升级/恢复；Scoop 实际升级未实现；原版没有独立残留清理菜单，清理仍只在受保护宿主自身同会话内单独确认，由宿主自有审阅窗处理，原版只展示结果；旧直接写源码仍保留在多层门控后待最终删除。
 
+> 进度（2026-12-31，**UniGetUI 聚合后端 + Octokit**）：按用户确认方向接入官方开源项目，不再重写包管理器与 GitHub 网络层。
+> - `BCU-agent.Shared` 新增 `UniGetUiService.cs` / `UniGetUiSessionManager.cs`：固定白名单参数调用内置官方 `uniget.exe`，读取 status/manager list/installed/updates/search；安装 `package install --manager --id [--version/--source/--scope] --wait true`，按管理器升级全部更新 `package update-manager --manager --wait true --timeout 3600`；写入后必须回读核验，区分 Verified/Unverified/Failed；不调用 uninstall、不传 `--skip-hash/--force/--interactive/--elevated`，不经过 shell；不自动重启/清理/重试。会话管理器自动启动内置 `UniGetUI.exe --headless`，复用已有会话，只结束本次自启进程树。
+> - 原版“安装与升级…”对话框默认第一页改为 **“UniGetUI 安装与升级（推荐）”**，保留原有“已验证安装包”和“Winget 安装 / 卸载 / 显式升级”两页；新页显示管理器就绪状态、只读搜索/查更新、确认后安装所选包/升级该管理器全部可用更新，并明确由 UniGetUI/官方包管理器执行、不经过 BCU 受保护宿主、可能触发 UAC。父代理实际从原版打开该页，确认自动启动内置 headless 会话，状态显示 **UniGetUI 2027.1.0 已就绪**，并真实显示 `manager list`（Winget/npm/pip/dotnet-tool 等已启用，Chocolatey/msstore 未启用）；关闭对话框后自启进程干净退出。截图见 `artifacts/ui-review/original-unigetui-backend-connected.png`。未真实执行 install/update（只用 fake 验证状态机与参数），真实只读 `uniget status/manager list/installed/updates/search` 已通过。
+> - 新增 `packaging/fetch-unigetui.ps1`：固定官方 `v2027.1.0`、校验 SHA256 后解压并附带 MIT LICENSE/第三方声明；当前开发产物临时放在忽略的 `bin/Release/AnyCPU/unigetui`，正式安装器尚未完成。
+> - GitHub：Shared 新增 `GitHubOctokit.cs`，使用官方开源 SDK **Octokit.NET 14.0.0** 作为生产只读最新 Release 查询与仓库搜索；保留网关测试，默认构造使用 Octokit；原手写 raw HTTP 只为旧注入测试和 exact-tag 升级（digest）暂留。实际只读用 Octokit 查询了 `octokit/octokit.net` 最新发布与仓库搜索成功；未安装/升级。
+> - 全套 **242 项通过**（原 208 + UniGetUI 27 + Octokit 7）。
+
 ## P0 已交付的基础（仅作背景）
 
 - [x] 只读盘点、搜索、证据、预览 CLI/MCP（DSH 9 工具）。

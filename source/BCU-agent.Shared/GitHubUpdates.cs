@@ -159,11 +159,25 @@ public sealed class GitHubUpdateService
     private static readonly Regex OwnerPattern = new("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex RepoPattern = new("^[A-Za-z0-9._-]{1,100}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private readonly Func<HttpClient> _clientFactory;
+    private readonly IGitHubLatestReleaseGateway? _octokitGateway;
     private readonly TimeSpan _timeout;
 
+    /// <summary>
+    /// Without a custom HttpClient factory, read-only latest-release checks use the official
+    /// Octokit.NET gateway. Legacy injected fake HTTP handlers remain supported for existing tests.
+    /// </summary>
     public GitHubUpdateService(Func<HttpClient>? httpClientFactory = null, TimeSpan? timeout = null)
     {
         _clientFactory = httpClientFactory ?? CreateClient;
+        _octokitGateway = httpClientFactory == null ? new OctokitGitHubGateway() : null;
+        _timeout = timeout ?? DefaultTimeout;
+    }
+
+    /// <summary>Uses an injected typed GitHub gateway (production Octokit or a test fake).</summary>
+    public GitHubUpdateService(IGitHubLatestReleaseGateway gateway, TimeSpan? timeout = null)
+    {
+        _octokitGateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
+        _clientFactory = CreateClient;
         _timeout = timeout ?? DefaultTimeout;
     }
 
@@ -231,6 +245,9 @@ public sealed class GitHubUpdateService
             return Unknown(repository, null, "Installed version is missing.");
         if (!GitHubReleaseVersion.TryCompare(installedRaw, installedRaw, out _))
             return Unknown(repository, installedRaw, "Installed version is not a reliably comparable numeric release version.");
+
+        if (_octokitGateway != null)
+            return await CheckWithOctokitAsync(repository, installedRaw, cancellationToken).ConfigureAwait(false);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeout);
@@ -325,6 +342,98 @@ public sealed class GitHubUpdateService
         catch (IOException)
         {
             return Unknown(repository, installedRaw, "The GitHub API response could not be read.");
+        }
+        catch (Exception)
+        {
+            return Unknown(repository, installedRaw, "The GitHub update check returned an unknown result.");
+        }
+    }
+
+    private async Task<GitHubUpdateResult> CheckWithOctokitAsync(
+        GitHubRepositoryMapping repository, string installedRaw, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_timeout);
+        try
+        {
+            var response = await _octokitGateway!.GetLatestReleaseAsync(repository, timeout.Token).ConfigureAwait(false);
+            if (!response.Succeeded || response.Value == null)
+            {
+                var reason = GitHubRepositorySearchService.MapFailure(response.Failure, cancellationToken.IsCancellationRequested);
+                return Unknown(repository, installedRaw, reason);
+            }
+            var release = response.Value;
+            var tag = release.TagName?.Trim();
+            var name = release.Name;
+            if (release.Draft)
+            {
+                return new GitHubUpdateResult
+                {
+                    Status = GitHubUpdateStatus.Unknown,
+                    Reason = "Latest release is marked draft; no update conclusion.",
+                    Repository = repository,
+                    InstalledVersion = installedRaw,
+                    LatestVersion = tag,
+                    ReleaseName = name,
+                    IsDraft = true,
+                    IsPrerelease = release.Prerelease
+                };
+            }
+            if (release.Prerelease)
+            {
+                return new GitHubUpdateResult
+                {
+                    Status = GitHubUpdateStatus.Unknown,
+                    Reason = "Latest release is marked prerelease; no stable update conclusion.",
+                    Repository = repository,
+                    InstalledVersion = installedRaw,
+                    LatestVersion = tag,
+                    ReleaseName = name,
+                    IsDraft = false,
+                    IsPrerelease = true
+                };
+            }
+            if (string.IsNullOrWhiteSpace(tag))
+                return Unknown(repository, installedRaw, "GitHub release metadata has no tag_name.");
+            if (!GitHubReleaseVersion.TryCompare(tag, installedRaw, out var comparison))
+            {
+                return new GitHubUpdateResult
+                {
+                    Status = GitHubUpdateStatus.Unknown,
+                    Reason = "Latest release tag or installed version is not reliably comparable.",
+                    Repository = repository,
+                    InstalledVersion = installedRaw,
+                    LatestVersion = tag,
+                    ReleaseName = name
+                };
+            }
+            var assets = release.Assets
+                .Select(a => new GitHubReleaseAsset(a.Name, a.Size, a.BrowserDownloadUrl, a.DigestSha256))
+                .ToList();
+            return new GitHubUpdateResult
+            {
+                Status = comparison > 0 ? GitHubUpdateStatus.UpdateAvailable : GitHubUpdateStatus.UpToDate,
+                Reason = comparison > 0
+                    ? "GitHub's latest stable release tag is newer than the installed version."
+                    : "Installed version is equal to or newer than GitHub's latest stable release tag.",
+                Repository = repository,
+                InstalledVersion = installedRaw,
+                LatestVersion = tag,
+                ReleaseName = name,
+                ReleaseUrl = release.HtmlUrl,
+                PublishedAtUtc = release.PublishedAt,
+                IsDraft = false,
+                IsPrerelease = false,
+                Assets = assets
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return Unknown(repository, installedRaw, "The GitHub update check was cancelled.");
+        }
+        catch (OperationCanceledException)
+        {
+            return Unknown(repository, installedRaw, "The GitHub update check timed out.");
         }
         catch (Exception)
         {
