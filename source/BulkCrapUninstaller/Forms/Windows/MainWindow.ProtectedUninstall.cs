@@ -8,7 +8,9 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows.Forms;
+using BCU_agent;
 using BCU_agent.Shared;
+using BulkCrapUninstaller.SafeOperations;
 using UninstallTools;
 
 namespace BulkCrapUninstaller.Forms
@@ -26,6 +28,9 @@ namespace BulkCrapUninstaller.Forms
         private ToolStripMenuItem _protectedHostStatusMenuItem;
         private ToolStripMenuItem _protectedSafetyNoteMenuItem;
         private ToolStripMenuItem _protectedContextMenuItem;
+        private ToolStripMenuItem _appUpdateMenuItem;
+        private ToolStripMenuItem _installUpgradeMenuItem;
+        private ToolStripMenuItem _hostCenterMenuItem;
 
         private void InitializeProtectedUninstallIntegration()
         {
@@ -55,6 +60,30 @@ namespace BulkCrapUninstaller.Forms
                 AutoToolTip = false
             };
 
+            _appUpdateMenuItem = new ToolStripMenuItem("检查所选应用更新（只读）…")
+            {
+                Name = "appUpdateMenuItem",
+                AutoToolTip = false,
+                ToolTipText = "只读检查当前选择的单个应用的 GitHub 发布或 Scoop 本地清单；符合条件的 GitHub 发布可由宿主确认后显式升级。"
+            };
+            _appUpdateMenuItem.Click += (_, _) => OpenAppUpdateDialog();
+
+            _installUpgradeMenuItem = new ToolStripMenuItem("安装与升级…")
+            {
+                Name = "installUpgradeMenuItem",
+                AutoToolTip = false,
+                ToolTipText = "通过共享只读服务检验安装包、发现 Winget 包，并只向受保护宿主提交安装、卸载、升级或显式 GitHub 升级意图。"
+            };
+            _installUpgradeMenuItem.Click += (_, _) => OpenInstallUpgradeDialog();
+
+            _hostCenterMenuItem = new ToolStripMenuItem("结果、审计与恢复…")
+            {
+                Name = "hostCenterMenuItem",
+                AutoToolTip = false,
+                ToolTipText = "查看受保护宿主状态、结果投影、审计/备份显示副本，并请求宿主执行审计导出、备份列表或恢复。"
+            };
+            _hostCenterMenuItem.Click += (_, _) => OpenHostCenterDialog();
+
             _protectedToolsMenu = new ToolStripMenuItem(ProtectedUninstallCopy.TopLevelMenuText)
             {
                 Name = "protectedToolsMenu"
@@ -62,6 +91,9 @@ namespace BulkCrapUninstaller.Forms
             _protectedToolsMenu.DropDownItems.AddRange(new ToolStripItem[]
             {
                 _protectedUninstallMenuItem,
+                _appUpdateMenuItem,
+                _installUpgradeMenuItem,
+                _hostCenterMenuItem,
                 _protectedSelectionStatusMenuItem,
                 new ToolStripSeparator(),
                 _protectedHostStatusMenuItem,
@@ -123,8 +155,43 @@ namespace BulkCrapUninstaller.Forms
             _protectedUninstallMenuItem.ToolTipText = state.CommandTooltip;
             _protectedContextMenuItem.Enabled = state.CommandEnabled;
             _protectedContextMenuItem.ToolTipText = state.CommandTooltip;
+            _appUpdateMenuItem.Enabled = selected.Count == 1;
+            _appUpdateMenuItem.ToolTipText = selected.Count == 1
+                ? "只读检查当前应用“" + selected[0].DisplayName + "”的 GitHub 发布或 Scoop 本地清单；不会下载或执行。"
+                : "请先在原版软件列表中恰好选择一个应用，再检查更新。";
             _protectedHostStatusMenuItem.Text = state.HostStatusText;
             _protectedSelectionStatusMenuItem.Text = state.SelectionStatusText;
+        }
+
+        private void OpenAppUpdateDialog()
+        {
+            var selected = ReadProtectedUninstallSelection();
+            if (selected.Count != 1)
+            {
+                MessageBox.Show(this, "请先在原版软件列表中恰好选择一个应用，再检查更新。",
+                    "检查所选应用更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            // Read-only update checks only need the shared app projection. Any later GitHub upgrade
+            // is submitted to the host by AppRecord Id and is re-discovered/revalidated there.
+            var app = AppRecord.FromEntry(selected[0]);
+            using var dialog = new AppUpdateDialog(app);
+            dialog.ShowDialog(this);
+            RefreshProtectedUninstallMenuState();
+        }
+
+        private void OpenHostCenterDialog()
+        {
+            using var dialog = new HostCenterDialog();
+            dialog.ShowDialog(this);
+            RefreshProtectedUninstallMenuState();
+        }
+
+        private void OpenInstallUpgradeDialog()
+        {
+            using var dialog = new InstallUpgradeDialog();
+            dialog.ShowDialog(this);
+            RefreshProtectedUninstallMenuState();
         }
 
         private List<ApplicationUninstallerEntry> ReadProtectedUninstallSelection()

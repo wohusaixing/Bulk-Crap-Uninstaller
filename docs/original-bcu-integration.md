@@ -270,3 +270,17 @@
   - 帮助：卸载 BCU 自己禁用；帮助/向导/更新/反馈/重置设置/关于保留；调试项隐藏。
 - 实际截图见忽略目录 `artifacts/ui-review/original-independent-main-final.png` 与 `original-independent-safety-menu.png`。
 - 全套测试 **187 通过**。安全模式为强制开启，暂时没有旧版兼容模式出口；旧直接写源码尚未删除而是多层门控阻断。下一步需把安装、升级、清理确认、结果/审计/恢复等真正的安全能力作为原版内菜单或对话框接入；当前未部署宿主，受保护路径仍禁用，不能声称真机可变更。
+
+## 12. 原版内原生功能对话框验收更新
+
+- 原版 `安全工具` 菜单在既有两个条目后继续新增：
+  - `检查所选应用更新（只读）…` → `SafeOperations/AppUpdateDialog`；
+  - `安装与升级…` → `SafeOperations/InstallUpgradeDialog`；
+  - `结果、审计与恢复…` → `SafeOperations/HostCenterDialog`。
+- 三者均为普通权限原版主窗口拥有的原生中文模态对话框；不引用独立 `BCU-agent.Gui` 可执行项目，只复用 Shared 服务与严格 `HostLaunchPolicy`。
+- `AppUpdateDialog`：当前所选单个原版应用 → `AppRecord.FromEntry`，GitHub 官方发布只读检查 + Scoop 本地清单只读检查；无映射禁用/不请求；GitHub 资产/版本/仓库满足条件且宿主已就绪时，只提交 `upgrade-github --app-id --repo --tag --asset`。Scoop 无实际升级入口。
+- `InstallUpgradeDialog`：两页签；已验证安装包（HTTPS URL/来源/SHA256、仅检验/预览/受保护安装）；Winget（任意已注册源、只读搜索、精确版本预览及多安装器/缺哈希/自定义源风险、受保护安装/卸载/显式升级）。所有真实动作只经 `HostLaunchPolicy` 严格参数 + runas 宿主；缺宿主禁用，UAC 取消不重试。
+- `HostCenterDialog`：宿主就绪状态、结果投影/历史、审计/备份显示副本；`host-audit`、`list-backups`、`restore-backup` 仅经严格宿主命令与宿主确认/核验。显示副本不是批准；旧结果不冒充本次结果。
+- 父代理实际从最终原版菜单打开三个对话框并截图：更新（含 populated 样例）、安装/Winget 两页、宿主结果，在 200% DPI 下关键文字均完整显示。此前发现并修复：更新/结果对话框文本半行裁切（改用显式物理像素缩放和整行框高），安装/Winget 的分组内容因 `AutoSize` 容器内的 `Dock=Fill` 子布局塌陷（改为自动测量内容根），来源类型下拉截断（加宽）。
+- 最终全套 **208 通过**；共同输出含 `BCUninstaller.exe` 与 CLI/GUI/Host。DSH 只读盘点仍为 398。
+- 仍未验收/未完成：宿主未部署，全部宿主启动按钮禁用，真实 UAC/安装/卸载/升级/恢复未执行；Scoop 实际升级未实现；原版未新增独立残留清理入口——清理按既定边界仅在同一受保护宿主卸载会话内单独确认，由宿主自有审阅窗处理，原版“结果、审计与恢复”展示宿主清理结果；旧直接写代码仍在多层门控之后，最终应删除并与单一路径收敛。
